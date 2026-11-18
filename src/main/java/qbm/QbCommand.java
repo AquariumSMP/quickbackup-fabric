@@ -1,0 +1,648 @@
+package qbm;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.datafixers.util.Pair;
+import net.minecraft.entity.boss.CommandBossBar;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.registry.RegistryOps;
+import net.minecraft.scoreboard.Scoreboard;
+import net.minecraft.scoreboard.ScoreboardObjective;
+import net.minecraft.scoreboard.Team;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.text.ClickEvent;
+import net.minecraft.text.HoverEvent;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Style;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
+import net.minecraft.util.Util;
+import net.minecraft.util.WorldSavePath;
+import net.minecraft.world.SaveProperties;
+import net.minecraft.world.dimension.DimensionOptionsRegistryHolder;
+import net.minecraft.world.level.storage.LevelStorage;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.BufferedInputStream;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+
+import static net.minecraft.server.command.CommandManager.argument;
+import static net.minecraft.server.command.CommandManager.literal;
+
+/** The /qb commands. All state is touched only from the main server thread. */
+public final class QbCommand {
+    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final long CONFIRM_WINDOW_MS = 60_000;
+    private static final int COUNTDOWN_SECONDS = 10;
+
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "QuickBackup-IO");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "QuickBackup-Timer");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static boolean busy = false;
+    private static int pendingSlot = -1;
+    private static long pendingExpiresAt = 0;
+    private static ScheduledFuture<?> countdown = null;
+    private static int countdownSlot = -1;
+    private static int secondsLeft = 0;
+    private static boolean stopping = false;
+    private static ScheduledFuture<?> schedule = null;
+    // Inplace restore: staging started when the countdown ended, consumed by onServerStopped.
+    private static CompletableFuture<Path> inplaceStage = null;
+    private static BackupManager inplaceMgr = null;
+    private static int inplaceSlot = -1;
+
+    private QbCommand() {
+    }
+
+    // --------------------------------------------------------------- registration
+
+    private static Predicate<ServerCommandSource> perm(String key) {
+        return src -> src.hasPermissionLevel(QuickBackupMod.config().permission(key));
+    }
+
+    public static void register(CommandDispatcher<ServerCommandSource> dispatcher) {
+        dispatcher.register(literal("qb")
+                .requires(perm("list"))
+                .executes(ctx -> help(ctx.getSource()))
+                .then(literal("make")
+                        .requires(perm("make"))
+                        .executes(ctx -> make(ctx.getSource(), ""))
+                        .then(argument("comment", StringArgumentType.greedyString())
+                                .executes(ctx -> make(ctx.getSource(), StringArgumentType.getString(ctx, "comment")))))
+                .then(literal("upload")
+                        .requires(perm("upload"))
+                        .executes(ctx -> upload(ctx.getSource().getServer(), ctx.getSource(), 1))
+                        .then(argument("slot", IntegerArgumentType.integer(1))
+                                .executes(ctx -> upload(ctx.getSource().getServer(), ctx.getSource(),
+                                        IntegerArgumentType.getInteger(ctx, "slot")))))
+                .then(literal("back")
+                        .requires(perm("back"))
+                        .executes(ctx -> back(ctx.getSource(), 1))
+                        .then(argument("slot", IntegerArgumentType.integer(1))
+                                .executes(ctx -> back(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "slot")))))
+                .then(literal("del")
+                        .requires(perm("del"))
+                        .executes(ctx -> del(ctx.getSource(), 1))
+                        .then(argument("slot", IntegerArgumentType.integer(1))
+                                .executes(ctx -> del(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "slot")))))
+                .then(literal("rename")
+                        .requires(perm("rename"))
+                        .then(argument("slot", IntegerArgumentType.integer(1))
+                                .then(argument("comment", StringArgumentType.greedyString())
+                                        .executes(ctx -> rename(ctx.getSource(),
+                                                IntegerArgumentType.getInteger(ctx, "slot"),
+                                                StringArgumentType.getString(ctx, "comment"))))))
+                .then(literal("confirm").requires(perm("confirm")).executes(ctx -> confirm(ctx.getSource())))
+                .then(literal("abort").requires(perm("abort")).executes(ctx -> abort(ctx.getSource())))
+                .then(literal("list").requires(perm("list")).executes(ctx -> list(ctx.getSource())))
+                .then(literal("reload").requires(perm("reload")).executes(ctx -> reload(ctx.getSource()))));
+    }
+
+    // -------------------------------------------------------------- messages
+
+    private static MutableText prefix() {
+        return Text.literal("[QB] ").formatted(Formatting.GOLD);
+    }
+
+    private static MutableText info(String s) {
+        return prefix().append(Text.literal(s).formatted(Formatting.YELLOW));
+    }
+
+    private static Text ok(String s) {
+        return prefix().append(Text.literal(s).formatted(Formatting.GREEN));
+    }
+
+    private static Text err(String s) {
+        return prefix().append(Text.literal(s).formatted(Formatting.RED));
+    }
+
+    private static void broadcast(MinecraftServer server, Text t) {
+        server.getPlayerManager().broadcast(t, false);
+    }
+
+    private static boolean validSlot(ServerCommandSource src, int slot) {
+        int n = QuickBackupMod.manager().slotCount();
+        if (slot < 1 || slot > n) {
+            src.sendError(Text.literal("Invalid slot: must be between 1 and " + n));
+            return false;
+        }
+        return true;
+    }
+
+    static String formatSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        String[] units = {"KB", "MB", "GB", "TB"};
+        double v = bytes;
+        int i = -1;
+        while (v >= 1024 && i < units.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        return String.format(Locale.ROOT, "%.2f %s", v, units[i]);
+    }
+
+    private static String formatTime(long epochSeconds) {
+        if (epochSeconds <= 0) return "unknown date";
+        return DATE_FMT.format(Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()));
+    }
+
+    /** Runs a vanilla command as the console. false if it failed (e.g. save-off when already off). */
+    private static boolean run(MinecraftServer server, String command) {
+        try {
+            server.getCommandManager().getDispatcher().execute(command, server.getCommandSource());
+            return true;
+        } catch (CommandSyntaxException e) {
+            return false;
+        }
+    }
+
+    // -------------------------------------------------------------- commands
+
+    private static int help(ServerCommandSource src) {
+        String[] lines = {
+                "/qb make [comment]     - create a backup in slot 1 (the others shift)",
+                "/qb back [slot]        - restore a slot (asks for /qb confirm)",
+                "/qb confirm / abort    - confirm or cancel the restore",
+                "/qb del [slot]         - delete a slot",
+                "/qb rename <slot> <comment>",
+                "/qb list               - list the slots",
+                "/qb upload [slot]      - upload slot to Cloudflare R2",
+                "/qb reload             - reload the configuration",
+        };
+        src.sendFeedback(prefix().append(Text.literal("QuickBackup").formatted(Formatting.AQUA)), false);
+        for (String l : lines) {
+            src.sendFeedback(Text.literal(l).formatted(Formatting.GRAY), false);
+        }
+        return 1;
+    }
+
+    /** Replies to the command source, or just logs when there is none (scheduler / auto upload). */
+    private static void fail(@Nullable ServerCommandSource src, String msg) {
+        if (src != null) {
+            src.sendError(Text.literal(msg));
+        } else {
+            QuickBackupMod.LOGGER.warn(msg);
+        }
+    }
+
+    private static boolean idle() {
+        return !busy && countdown == null && !stopping;
+    }
+
+    private static int make(ServerCommandSource src, String comment) {
+        return make(src.getServer(), src, comment, src.getName());
+    }
+
+    /** src is null for scheduled backups. */
+    static int make(MinecraftServer server, @Nullable ServerCommandSource src, String comment, String creator) {
+        if (!idle()) {
+            fail(src, "Another operation is in progress.");
+            return 0;
+        }
+        BackupManager mgr = QuickBackupMod.manager();
+        busy = true;
+        broadcast(server, info("Creating backup..."));
+
+        // Same as the MCDR plugin: save-off + save-all flush, copy, save-on.
+        boolean disabledByUs = run(server, "save-off");
+        if (!run(server, "save-all flush")) {
+            if (disabledByUs) run(server, "save-on");
+            busy = false;
+            fail(src, "Could not save the world before the backup.");
+            return 0;
+        }
+
+        long start = System.currentTimeMillis();
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return mgr.makeBackup(comment, creator);
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        }, IO).whenComplete((result, error) -> server.execute(() -> {
+            if (disabledByUs) run(server, "save-on");
+            busy = false;
+            if (error != null) {
+                Throwable cause = (error instanceof CompletionException && error.getCause() != null) ? error.getCause() : error;
+                QuickBackupMod.LOGGER.error("Backup failed", cause);
+                broadcast(server, err("Backup failed: " + cause.getMessage()));
+            } else {
+                double secs = (System.currentTimeMillis() - start) / 1000.0;
+                broadcast(server, ok(String.format(Locale.ROOT, "Backup created in slot 1 (%s, %.1f s)",
+                        formatSize(result.size), secs)));
+                if (QuickBackupMod.config().r2.auto_upload) {
+                    upload(server, null, 1);
+                }
+            }
+        }));
+        return 1;
+    }
+
+    /** src is null for the automatic upload after a backup. */
+    static int upload(MinecraftServer server, @Nullable ServerCommandSource src, int slot) {
+        if (src != null && !validSlot(src, slot)) return 0;
+        if (!idle()) {
+            fail(src, "Another operation is in progress.");
+            return 0;
+        }
+        BackupManager mgr = QuickBackupMod.manager();
+        if (mgr.readInfo(slot) == null) {
+            fail(src, "Slot " + slot + " is empty.");
+            return 0;
+        }
+        Config.R2 r2 = QuickBackupMod.config().r2;
+        if (!r2.configured()) {
+            fail(src, "R2 is not configured (config r2.*)");
+            return 0;
+        }
+        busy = true;
+        broadcast(server, info("Uploading slot " + slot + " to R2..."));
+
+        long start = System.currentTimeMillis();
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                Path f = mgr.zipForUpload(slot);
+                try {
+                    new R2Uploader(r2.endpoint_url, r2.access_key_id, r2.secret_access_key)
+                            .put(r2.bucket_name, r2.key_prefix + r2.object_name, f);
+                    return Files.size(f);
+                } finally {
+                    if (!f.startsWith(mgr.slotDir(slot))) Files.deleteIfExists(f);
+                }
+            } catch (IOException | InterruptedException e) {
+                throw new CompletionException(e);
+            }
+        }, IO).whenComplete((size, error) -> server.execute(() -> {
+            busy = false;
+            if (error != null) {
+                Throwable cause = (error instanceof CompletionException && error.getCause() != null) ? error.getCause() : error;
+                // Only the message is logged: never the config or request headers (secrets).
+                String why = cause.getMessage() != null ? cause.getMessage() : cause.toString();
+                QuickBackupMod.LOGGER.error("R2 upload failed: {}", why);
+                broadcast(server, err("R2 upload failed: " + why));
+            } else {
+                double secs = (System.currentTimeMillis() - start) / 1000.0;
+                broadcast(server, ok(String.format(Locale.ROOT, "Uploaded slot %d to R2 (%s, %.1f s)",
+                        slot, formatSize(size), secs)));
+            }
+        }));
+        return 1;
+    }
+
+    // ------------------------------------------------------------- scheduler
+
+    /** (Re)arms the scheduled backup from the current config. Call on server start and on /qb reload. */
+    static void armSchedule(MinecraftServer server) {
+        cancelSchedule();
+        Config cfg = QuickBackupMod.config();
+        if (!cfg.schedule_enabled) return;
+        long m = cfg.schedule_interval_minutes;
+        // ponytail: fixed interval; cron expressions if ever needed.
+        schedule = TIMER.scheduleAtFixedRate(() -> server.execute(() -> scheduledMake(server)), m, m, TimeUnit.MINUTES);
+        QuickBackupMod.LOGGER.info("Scheduled backups every {} min", m);
+    }
+
+    static void cancelSchedule() {
+        if (schedule != null) {
+            schedule.cancel(false);
+            schedule = null;
+        }
+    }
+
+    private static void scheduledMake(MinecraftServer server) {
+        if (!idle()) {
+            QuickBackupMod.LOGGER.info("Scheduled backup skipped: another operation is in progress");
+            return;
+        }
+        make(server, null, "Scheduled backup", "Scheduler");
+    }
+
+    private static int back(ServerCommandSource src, int slot) {
+        if (!validSlot(src, slot)) return 0;
+        if (!idle()) {
+            src.sendError(Text.literal("Another operation is in progress."));
+            return 0;
+        }
+        SlotInfo si = QuickBackupMod.manager().readInfo(slot);
+        if (si == null) {
+            src.sendError(Text.literal("Slot " + slot + " is empty."));
+            return 0;
+        }
+        pendingSlot = slot;
+        pendingExpiresAt = System.currentTimeMillis() + CONFIRM_WINDOW_MS;
+
+        MutableText msg = info("You are about to restore slot " + slot + " (" + formatTime(si.time)
+                + (si.comment.isEmpty() ? "" : ", " + si.comment)
+                + (QuickBackupMod.config().inplace()
+                ? "). The server will stop, restore and come back by itself. "
+                : "). The server will stop, restore and exit (an external restarter must start it again). "));
+        msg.append(Text.literal("[Confirm]").setStyle(Style.EMPTY.withColor(Formatting.GREEN)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/qb confirm"))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Start the restore")))));
+        msg.append(Text.literal(" "));
+        msg.append(Text.literal("[Cancel]").setStyle(Style.EMPTY.withColor(Formatting.RED)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/qb abort"))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Cancel the restore")))));
+        src.sendFeedback(msg, true);
+        return 1;
+    }
+
+    private static int confirm(ServerCommandSource src) {
+        if (pendingSlot < 0 || System.currentTimeMillis() > pendingExpiresAt) {
+            pendingSlot = -1;
+            src.sendError(Text.literal("No restore is waiting for confirmation. Use /qb back first."));
+            return 0;
+        }
+        if (!idle()) {
+            src.sendError(Text.literal("Another operation is in progress."));
+            return 0;
+        }
+        int slot = pendingSlot;
+        pendingSlot = -1;
+        if (QuickBackupMod.manager().readInfo(slot) == null) {
+            src.sendError(Text.literal("Slot " + slot + " no longer exists."));
+            return 0;
+        }
+
+        MinecraftServer server = src.getServer();
+        countdownSlot = slot;
+        secondsLeft = COUNTDOWN_SECONDS;
+        countdown = TIMER.scheduleAtFixedRate(() -> server.execute(() -> tick(server)), 0, 1, TimeUnit.SECONDS);
+        return 1;
+    }
+
+    private static void tick(MinecraftServer server) {
+        if (countdown == null || stopping) {
+            return;
+        }
+        if (secondsLeft <= 0) {
+            stopping = true;
+            countdown.cancel(false);
+            cancelSchedule();
+            int slot = countdownSlot;
+            BackupManager mgr = QuickBackupMod.manager();
+            if (QuickBackupMod.config().inplace()) {
+                broadcast(server, info("Stopping the server to restore slot " + slot + "; it will come back by itself..."));
+                inplaceMgr = mgr;
+                inplaceSlot = slot;
+                // Staging overlaps the shutdown; onServerStopped (server thread) waits for it, swaps and restarts.
+                inplaceStage = CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return mgr.stage(slot);
+                    } catch (IOException e) {
+                        throw new CompletionException(e);
+                    }
+                }, IO);
+                server.stop(false);
+                return;
+            }
+            Thread serverThread = Thread.currentThread();
+            broadcast(server, info("Stopping the server to restore slot " + slot + "; an external restarter must start it again..."));
+            // Non-daemon thread, started BEFORE stop so staging overlaps the shutdown and the JVM stays alive
+            // until the swap is done (the external restarter sees a clean exit afterwards).
+            Thread t = new Thread(() -> runRestore(mgr, slot, serverThread), "QuickBackup-Restore");
+            t.setDaemon(false);
+            t.start();
+            server.stop(false);
+            return;
+        }
+        MutableText msg = info("Restoring slot " + countdownSlot + " in " + secondsLeft + " s... ");
+        msg.append(Text.literal("[Abort]").setStyle(Style.EMPTY.withColor(Formatting.RED)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/qb abort"))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Cancel the restore")))));
+        QuickBackupMod.LOGGER.debug("countdown json: {}", Text.Serializer.toJson(msg));
+        broadcast(server, msg);
+        secondsLeft--;
+    }
+
+    /** Runs off the server thread: stage while the server shuts down, swap once its thread is dead. */
+    private static void runRestore(BackupManager mgr, int slot, Thread serverThread) {
+        Path staged;
+        try {
+            staged = mgr.stage(slot);
+        } catch (IOException | RuntimeException e) {
+            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " aborted: staging/verification failed, world untouched", e);
+            return;
+        }
+        try {
+            serverThread.join(); // world saved and session lock released after this
+            mgr.swapIn(staged, slot);
+            QuickBackupMod.LOGGER.info("Restore of slot {} complete; previous world in qb_multi/overwrite", slot);
+        } catch (InterruptedException | IOException | RuntimeException e) {
+            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " failed (original world kept or rolled back)", e);
+        } finally {
+            try {
+                BackupManager.deleteRecursively(staged);
+            } catch (IOException e) {
+                QuickBackupMod.LOGGER.warn("Could not delete {}: {}", staged, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * SERVER_STOPPED handler (server thread, nested inside shutdown()). For an inplace restore: wait for the staging,
+     * swap the world in (or keep the old one if anything failed), then start this same MinecraftServer again.
+     */
+    static void onServerStopped(MinecraftServer server) {
+        CompletableFuture<Path> stage = inplaceStage;
+        if (stage == null) {
+            return;
+        }
+        inplaceStage = null;
+        BackupManager mgr = inplaceMgr;
+        int slot = inplaceSlot;
+        Path staged = null;
+        try {
+            staged = stage.join();
+            mgr.swapIn(staged, slot);
+            QuickBackupMod.LOGGER.info("Restore of slot {} complete; previous world in qb_multi/overwrite", slot);
+        } catch (IOException | RuntimeException e) {
+            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " failed (original world kept or rolled back)", e);
+        } finally {
+            if (staged != null) {
+                try {
+                    BackupManager.deleteRecursively(staged);
+                } catch (IOException e) {
+                    QuickBackupMod.LOGGER.warn("Could not delete {}: {}", staged, e.getMessage());
+                }
+            }
+        }
+        busy = false;
+        stopping = false;
+        countdown = null;
+        pendingSlot = -1;
+        if (!mgr.worldPresent()) {
+            // Never start on an empty dir: vanilla would generate a fresh world there.
+            QuickBackupMod.LOGGER.error("No world found after the restore; NOT restarting. The old world should be in qb_multi/overwrite");
+            return;
+        }
+        try {
+            rerun(server);
+        } catch (Throwable t) {
+            QuickBackupMod.LOGGER.error("Could not restart the server in place", t);
+        }
+    }
+
+    /**
+     * Starts the stopped server again. runServer() redoes setupServer() (properties, network bind, world load), but
+     * the objects that were closed or consumed by the first run must be replaced first.
+     * ponytail: runServer() nests inside the previous shutdown(), so the stack grows a few frames per restore.
+     */
+    private static void rerun(MinecraftServer server) throws IOException {
+        // shutdown() closed the session (lock invalid: the next save would throw) and saveHandler derives from it.
+        Path root = server.session.getDirectory(WorldSavePath.ROOT).toAbsolutePath().normalize().getParent();
+        LevelStorage.Session session = LevelStorage.create(root).createSession(server.session.getDirectoryName());
+        server.session = session;
+        server.saveHandler = session.createSaveHandler();
+
+        // level.dat (time, weather, gamerules, spawn, border, boss events, scheduled events...) was loaded once at boot
+        // and would overwrite the restored one on the next save: read it again.
+        Pair<SaveProperties, DimensionOptionsRegistryHolder.DimensionsConfig> fresh = session.readLevelProperties(
+                RegistryOps.of(NbtOps.INSTANCE, server.getRegistryManager()), server.saveProperties.getDataConfiguration(),
+                server.getRegistryManager().get(RegistryKeys.DIMENSION), server.getRegistryManager().getRegistryLifecycle());
+        if (fresh != null) {
+            server.saveProperties = fresh.getFirst();
+        } else {
+            QuickBackupMod.LOGGER.warn("Could not re-read level.dat; the in-memory level data (time, weather...) is the old one");
+        }
+
+        // setupServer() loads scoreboard.dat / boss events into these long-lived objects; existing names would throw.
+        Scoreboard sb = server.getScoreboard();
+        for (ScoreboardObjective o : new ArrayList<>(sb.getObjectives())) sb.removeObjective(o);
+        for (Team t : new ArrayList<>(sb.getTeams())) sb.removeTeam(t);
+        for (CommandBossBar b : new ArrayList<>(server.getBossBarManager().getAll())) server.getBossBarManager().remove(b);
+
+        // setupServer() starts another "Server console handler" and the old one is still blocked in readLine(). Threads
+        // sharing one System.in delay each line until the next one arrives (StreamDecoder.available() waits for the
+        // monitor the blocked reader holds), so the new thread gets its own stream. ponytail: one idle daemon thread
+        // (+ watchdog) is left behind per restore.
+        System.setIn(new BufferedInputStream(new FileInputStream(FileDescriptor.in)));
+        server.getNetworkIo().active = true;
+        server.timeReference = Util.getMeasuringTimeMs(); // stale value + the old watchdog thread = false "tick took too long"
+        server.stopped = false;
+        server.running = true;
+        server.runServer();
+    }
+
+    private static int abort(ServerCommandSource src) {
+        MinecraftServer server = src.getServer();
+        if (stopping) {
+            src.sendError(Text.literal("Too late: the server is already stopping."));
+            return 0;
+        }
+        if (countdown != null) {
+            countdown.cancel(false);
+            countdown = null;
+            broadcast(server, ok("Restore cancelled."));
+            return 1;
+        }
+        if (pendingSlot >= 0) {
+            pendingSlot = -1;
+            broadcast(server, ok("Restore cancelled."));
+            return 1;
+        }
+        src.sendError(Text.literal("Nothing to cancel."));
+        return 0;
+    }
+
+    private static int del(ServerCommandSource src, int slot) {
+        if (!validSlot(src, slot)) return 0;
+        BackupManager mgr = QuickBackupMod.manager();
+        if (mgr.readInfo(slot) == null) {
+            src.sendError(Text.literal("Slot " + slot + " is empty."));
+            return 0;
+        }
+        if (!idle()) {
+            src.sendError(Text.literal("Another operation is in progress."));
+            return 0;
+        }
+        try {
+            mgr.delete(slot);
+        } catch (IOException e) {
+            QuickBackupMod.LOGGER.error("Could not delete slot " + slot, e);
+            src.sendError(Text.literal("Could not delete: " + e.getMessage()));
+            return 0;
+        }
+        src.sendFeedback(ok("Slot " + slot + " deleted."), true);
+        return 1;
+    }
+
+    private static int rename(ServerCommandSource src, int slot, String comment) {
+        if (!validSlot(src, slot)) return 0;
+        // rename and makeBackup share the manager's lock: without this the main thread would wait out the whole copy.
+        if (!idle()) {
+            src.sendError(Text.literal("Another operation is in progress."));
+            return 0;
+        }
+        try {
+            QuickBackupMod.manager().rename(slot, comment);
+        } catch (IOException e) {
+            src.sendError(Text.literal("Could not rename: " + e.getMessage()));
+            return 0;
+        }
+        src.sendFeedback(ok("Slot " + slot + " renamed."), true);
+        return 1;
+    }
+
+    private static int list(ServerCommandSource src) {
+        BackupManager mgr = QuickBackupMod.manager();
+        src.sendFeedback(prefix().append(Text.literal("Backups:").formatted(Formatting.AQUA)), false);
+        for (int i = 1; i <= mgr.slotCount(); i++) {
+            SlotInfo si = mgr.readInfo(i);
+            if (si == null) {
+                src.sendFeedback(Text.literal("  [" + i + "] empty").formatted(Formatting.DARK_GRAY), false);
+                continue;
+            }
+            String line = "  [" + i + "] " + formatTime(si.time) + " | " + formatSize(si.size) + " | " + si.format
+                    + (si.comment.isEmpty() ? "" : " | " + si.comment);
+            src.sendFeedback(Text.literal(line).setStyle(Style.EMPTY.withColor(Formatting.WHITE)
+                    .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/qb back " + i))), false);
+        }
+        return 1;
+    }
+
+    private static int reload(ServerCommandSource src) {
+        if (busy || stopping) {
+            src.sendError(Text.literal("Another operation is in progress."));
+            return 0;
+        }
+        try {
+            QuickBackupMod.reload();
+        } catch (IOException | RuntimeException e) {
+            src.sendError(Text.literal("Error reloading the configuration: " + e.getMessage()));
+            return 0;
+        }
+        armSchedule(src.getServer());
+        src.sendFeedback(ok("Configuration reloaded."), true);
+        return 1;
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "quickbackup",
+  "version": "${version}",
+  "name": "QuickBackup",
+  "description": "Multi-slot backup and restore for Fabric servers, with scheduled backups and Cloudflare R2 upload. Port of QuickBackupM (MCDReforged).",
+  "authors": [
+    "judamar",
+    "Fallen_Breath and TISUnion (original QuickBackupM)"
+  ],
+  "license": "GPL-3.0-only",
+  "environment": "server",
+  "accessWidener": "qbm.accesswidener",
+  "entrypoints": {
+    "main": [
+      "qbm.QuickBackupMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.14.0",
+    "minecraft": "~1.19.4",
+    "java": ">=17",
+    "fabric-api": "*"
+  }
+}

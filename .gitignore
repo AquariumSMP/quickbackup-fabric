@@ -1,0 +1,14 @@
+# Gradle / Loom
+.gradle/
+build/
+# Dev server game dir (worlds, backups, logs, eula)
+run/
+# IDEs
+.idea/
+*.iml
+.vscode/
+out/
+.classpath
+.project
+.settings/
+bin/

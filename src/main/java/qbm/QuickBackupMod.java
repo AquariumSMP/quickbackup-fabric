@@ -1,0 +1,69 @@
+package qbm;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Path;
+
+public class QuickBackupMod implements ModInitializer {
+    public static final Logger LOGGER = LoggerFactory.getLogger("QuickBackup");
+
+    private static volatile Config config;
+    private static volatile BackupManager manager;
+
+    public static Config config() {
+        return config;
+    }
+
+    public static BackupManager manager() {
+        return manager;
+    }
+
+    /** (Re)loads config/QuickBackupM.json. */
+    public static void reload() throws IOException {
+        FabricLoader loader = FabricLoader.getInstance();
+        Config cfg = Config.load(loader.getConfigDir().resolve("QuickBackupM.json"));
+        config = cfg;
+        manager = new BackupManager(cfg, loader.getGameDir());
+    }
+
+    @Override
+    public void onInitialize() {
+        try {
+            reload();
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not read the config, using defaults", e);
+            Config cfg = new Config();
+            cfg.validate();
+            config = cfg;
+            manager = new BackupManager(cfg, FabricLoader.getInstance().getGameDir());
+        }
+
+        // Before the world loads (we run from Main.main): clean up and roll back after a killed restore.
+        try {
+            boolean interrupted = manager.swapInterrupted();
+            manager.recoverFromCrash();
+            if (interrupted) {
+                LOGGER.error("A restore was interrupted between its renames: rolled back, the previous world is in place. "
+                        + "Run /qb back again if you still want it.");
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Crash recovery failed", e);
+            if (!manager.worldPresent()) {
+                // Starting now would make vanilla generate a fresh world; the old one is in qb_multi/overwrite.
+                throw new IllegalStateException("No world and an interrupted restore could not be rolled back: see qb_multi/overwrite", e);
+            }
+        }
+
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
+                QbCommand.register(dispatcher));
+        ServerLifecycleEvents.SERVER_STARTED.register(QbCommand::armSchedule);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> QbCommand.cancelSchedule());
+        ServerLifecycleEvents.SERVER_STOPPED.register(QbCommand::onServerStopped);
+    }
+}
