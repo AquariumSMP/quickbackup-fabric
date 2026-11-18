@@ -30,6 +30,11 @@ public class QuickBackupMod implements ModInitializer {
         Config cfg = Config.load(loader.getConfigDir().resolve("QuickBackupM.json"));
         config = cfg;
         manager = new BackupManager(cfg, loader.getGameDir());
+        var extra = manager.orphanSlots();
+        if (!extra.isEmpty()) {
+            LOGGER.warn("Backups in slots {} are above max_slots={}: ignored but not deleted. Raise the limit to use them, "
+                    + "or delete their folders under {} to free disk space.", extra, cfg.slotCount(), cfg.backup_path);
+        }
     }
 
     @Override

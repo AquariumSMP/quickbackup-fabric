@@ -52,7 +52,26 @@ public class BackupManager {
     }
 
     public int slotCount() {
-        return config.slots.size();
+        return config.slotCount();
+    }
+
+    /** Slot folders above the current limit (max_slots lowered): ignored by every command but kept on disk. */
+    public List<Integer> orphanSlots() {
+        List<Integer> out = new ArrayList<>();
+        try (var dirs = Files.newDirectoryStream(backupDir, "slot*")) {
+            for (Path p : dirs) {
+                try {
+                    int n = Integer.parseInt(p.getFileName().toString().substring(4));
+                    if (n > slotCount() && Files.isDirectory(p)) out.add(n);
+                } catch (NumberFormatException ignored) {
+                    // not one of ours
+                }
+            }
+        } catch (IOException ignored) {
+            // no backup folder yet
+        }
+        out.sort(null);
+        return out;
     }
 
     // ------------------------------------------------------------------ slots
@@ -108,7 +127,7 @@ public class BackupManager {
         for (int i = n; i >= 1; i--) {
             SlotInfo info = readInfo(i);
             long age = now - (info == null ? 0 : info.time);
-            if (age >= config.slots.get(i - 1).delete_protection) {
+            if (age >= config.protection(i)) {
                 return i;
             }
         }

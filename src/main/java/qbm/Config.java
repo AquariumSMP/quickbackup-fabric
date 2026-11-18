@@ -33,9 +33,16 @@ public class Config {
         }
     }
 
-    /** The number of entries defines how many slots there are. */
+    /** Delete protection per slot (slot 1 = first entry). How many slots exist is decided by max_slots. */
     public List<Slot> slots = new ArrayList<>(List.of(
             new Slot(0), new Slot(0), new Slot(0), new Slot(10800), new Slot(259200)));
+
+    /**
+     * Number of slots, 1 to 5. Slots past the end of the {@code slots} list get no delete protection; entries of
+     * that list beyond this limit are ignored. Lowering it hides the higher slots (their backups stay on disk).
+     */
+    public int max_slots = MAX_SLOTS;
+    public static final int MAX_SLOTS = 5;
 
     /** Where backups are stored (relative to the server folder). Must be on the same filesystem as the world. */
     public String backup_path = "./qb_multi";
@@ -109,6 +116,16 @@ public class Config {
         return restore_mode.equals("inplace");
     }
 
+    /** Effective number of slots. */
+    public int slotCount() {
+        return max_slots;
+    }
+
+    /** Delete protection (seconds) of a 1-based slot; slots past the {@code slots} list are unprotected. */
+    public int protection(int slot) {
+        return slot <= slots.size() ? slots.get(slot - 1).delete_protection : 0;
+    }
+
     public int permission(String key) {
         return minimum_permission_level.getOrDefault(key, 2);
     }
@@ -122,6 +139,7 @@ public class Config {
         if (slots.isEmpty()) {
             slots.add(new Slot(0));
         }
+        max_slots = Math.max(1, Math.min(MAX_SLOTS, max_slots));
         if (world_names == null || world_names.isEmpty()) {
             world_names = new ArrayList<>(List.of("world"));
         }

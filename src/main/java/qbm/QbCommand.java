@@ -627,6 +627,11 @@ public final class QbCommand {
             src.sendFeedback(Text.literal(line).setStyle(Style.EMPTY.withColor(Formatting.WHITE)
                     .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/qb back " + i))), false);
         }
+        var extra = mgr.orphanSlots();
+        if (!extra.isEmpty()) {
+            src.sendFeedback(Text.literal("  Slots " + extra + " are above max_slots: ignored, not deleted.")
+                    .formatted(Formatting.YELLOW), false);
+        }
         return 1;
     }
 

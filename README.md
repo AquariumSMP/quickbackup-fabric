@@ -110,6 +110,7 @@ New keys:
 |---|---|---|
 | `schedule_enabled` | `false` | Run `/qb make` automatically (comment "Scheduled backup", creator "Scheduler"). Skipped if another operation is in progress. |
 | `schedule_interval_minutes` | `60` | Interval in minutes (minimum 1). Armed at server start and on `/qb reload`. |
+| `max_slots` | `5` | Number of slots: minimum 1, maximum 5 (values outside that range are clamped). `slots` only sets the delete protection per slot; slots past the end of that list are unprotected, and list entries beyond `max_slots` are ignored. Lowering the limit hides the higher slots but nothing is deleted: `/qb list` and the log mention them, and raising the limit brings them back. |
 | `restore_mode` | `"restart"` | `"restart"`: the process exits after a restore (needs an external restarter). `"inplace"`: the server starts again in the same JVM. Unknown values fall back to `"restart"`. |
 | `r2` | see below | Cloudflare R2 upload |
 
