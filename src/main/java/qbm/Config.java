@@ -53,7 +53,7 @@ public class Config {
     /** Where the current world is moved before a restore (inside backup_path). */
     public String overwrite_backup_folder = "overwrite";
 
-    /** World folders to back up. On vanilla/Fabric 1.19.4 "world" is enough (Nether and End live inside). */
+    /** World folders to back up. On vanilla/Fabric 1.20.1 "world" is enough (Nether and End live inside). */
     public List<String> world_names = new ArrayList<>(List.of("world"));
 
     /** Files to ignore. "*.x" = ends with .x ; "x*" = starts with x. */

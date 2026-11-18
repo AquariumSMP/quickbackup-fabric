@@ -39,6 +39,9 @@ public class QuickBackupMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        // The vanilla console thread (started later, in setupServer) reads System.in: give it a view we can retire on an
+        // inplace restart so old readers never compete for the same bytes (see ConsoleInput).
+        System.setIn(ConsoleInput.rotate());
         try {
             reload();
         } catch (IOException | RuntimeException e) {

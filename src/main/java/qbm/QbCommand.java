@@ -22,14 +22,12 @@ import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Util;
 import net.minecraft.util.WorldSavePath;
+import net.minecraft.util.path.SymlinkValidationException;
 import net.minecraft.world.SaveProperties;
 import net.minecraft.world.dimension.DimensionOptionsRegistryHolder;
 import net.minecraft.world.level.storage.LevelStorage;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.BufferedInputStream;
-import java.io.FileDescriptor;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -198,9 +196,9 @@ public final class QbCommand {
                 "/qb upload [slot]      - upload slot to Cloudflare R2",
                 "/qb reload             - reload the configuration",
         };
-        src.sendFeedback(prefix().append(Text.literal("QuickBackup").formatted(Formatting.AQUA)), false);
+        src.sendFeedback(() -> prefix().append(Text.literal("QuickBackup").formatted(Formatting.AQUA)), false);
         for (String l : lines) {
-            src.sendFeedback(Text.literal(l).formatted(Formatting.GRAY), false);
+            src.sendFeedback(() -> Text.literal(l).formatted(Formatting.GRAY), false);
         }
         return 1;
     }
@@ -372,7 +370,7 @@ public final class QbCommand {
         msg.append(Text.literal("[Cancel]").setStyle(Style.EMPTY.withColor(Formatting.RED)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/qb abort"))
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Cancel the restore")))));
-        src.sendFeedback(msg, true);
+        src.sendFeedback(() -> msg, true);
         return 1;
     }
 
@@ -517,7 +515,7 @@ public final class QbCommand {
      * the objects that were closed or consumed by the first run must be replaced first.
      * ponytail: runServer() nests inside the previous shutdown(), so the stack grows a few frames per restore.
      */
-    private static void rerun(MinecraftServer server) throws IOException {
+    private static void rerun(MinecraftServer server) throws IOException, SymlinkValidationException {
         // shutdown() closed the session (lock invalid: the next save would throw) and saveHandler derives from it.
         Path root = server.session.getDirectory(WorldSavePath.ROOT).toAbsolutePath().normalize().getParent();
         LevelStorage.Session session = LevelStorage.create(root).createSession(server.session.getDirectoryName());
@@ -541,11 +539,10 @@ public final class QbCommand {
         for (Team t : new ArrayList<>(sb.getTeams())) sb.removeTeam(t);
         for (CommandBossBar b : new ArrayList<>(server.getBossBarManager().getAll())) server.getBossBarManager().remove(b);
 
-        // setupServer() starts another "Server console handler" and the old one is still blocked in readLine(). Threads
-        // sharing one System.in delay each line until the next one arrives (StreamDecoder.available() waits for the
-        // monitor the blocked reader holds), so the new thread gets its own stream. ponytail: one idle daemon thread
-        // (+ watchdog) is left behind per restore.
-        System.setIn(new BufferedInputStream(new FileInputStream(FileDescriptor.in)));
+        // setupServer() starts another "Server console handler" while the old one is still blocked in readLine().
+        // Readers competing for fd 0 lose and mangle input, so the new thread gets a fresh view of stdin and the old
+        // view sees EOF (see ConsoleInput). ponytail: one idle daemon watchdog thread is left behind per restore.
+        System.setIn(ConsoleInput.rotate());
         server.getNetworkIo().active = true;
         server.timeReference = Util.getMeasuringTimeMs(); // stale value + the old watchdog thread = false "tick took too long"
         server.stopped = false;
@@ -592,7 +589,7 @@ public final class QbCommand {
             src.sendError(Text.literal("Could not delete: " + e.getMessage()));
             return 0;
         }
-        src.sendFeedback(ok("Slot " + slot + " deleted."), true);
+        src.sendFeedback(() -> ok("Slot " + slot + " deleted."), true);
         return 1;
     }
 
@@ -609,27 +606,29 @@ public final class QbCommand {
             src.sendError(Text.literal("Could not rename: " + e.getMessage()));
             return 0;
         }
-        src.sendFeedback(ok("Slot " + slot + " renamed."), true);
+        src.sendFeedback(() -> ok("Slot " + slot + " renamed."), true);
         return 1;
     }
 
     private static int list(ServerCommandSource src) {
         BackupManager mgr = QuickBackupMod.manager();
-        src.sendFeedback(prefix().append(Text.literal("Backups:").formatted(Formatting.AQUA)), false);
+        src.sendFeedback(() -> prefix().append(Text.literal("Backups:").formatted(Formatting.AQUA)), false);
         for (int i = 1; i <= mgr.slotCount(); i++) {
             SlotInfo si = mgr.readInfo(i);
             if (si == null) {
-                src.sendFeedback(Text.literal("  [" + i + "] empty").formatted(Formatting.DARK_GRAY), false);
+                Text empty = Text.literal("  [" + i + "] empty").formatted(Formatting.DARK_GRAY);
+                src.sendFeedback(() -> empty, false);
                 continue;
             }
             String line = "  [" + i + "] " + formatTime(si.time) + " | " + formatSize(si.size) + " | " + si.format
                     + (si.comment.isEmpty() ? "" : " | " + si.comment);
-            src.sendFeedback(Text.literal(line).setStyle(Style.EMPTY.withColor(Formatting.WHITE)
-                    .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/qb back " + i))), false);
+            Text row = Text.literal(line).setStyle(Style.EMPTY.withColor(Formatting.WHITE)
+                    .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/qb back " + i)));
+            src.sendFeedback(() -> row, false);
         }
         var extra = mgr.orphanSlots();
         if (!extra.isEmpty()) {
-            src.sendFeedback(Text.literal("  Slots " + extra + " are above max_slots: ignored, not deleted.")
+            src.sendFeedback(() -> Text.literal("  Slots " + extra + " are above max_slots: ignored, not deleted.")
                     .formatted(Formatting.YELLOW), false);
         }
         return 1;
@@ -647,7 +646,7 @@ public final class QbCommand {
             return 0;
         }
         armSchedule(src.getServer());
-        src.sendFeedback(ok("Configuration reloaded."), true);
+        src.sendFeedback(() -> ok("Configuration reloaded."), true);
         return 1;
     }
 }

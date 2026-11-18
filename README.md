@@ -1,8 +1,8 @@
-# QuickBackup (Fabric 1.19.4)
+# QuickBackup (Fabric 1.20.1)
 
 Port of [QuickBackupM](https://github.com/TISUnion/QuickBackupM) (an MCDReforged plugin) to a
-**server-only** Fabric 1.19.4 mod, with scheduled backups and upload to Cloudflare R2.
-GPL-3.0 licensed, like the original.
+**server-only** Fabric 1.20.1 mod, with scheduled backups and upload to Cloudflare R2.
+GPL-3.0 licensed, like the original. The Minecraft 1.19.4 version lives in the git branch `1.19.4`.
 
 ## Build
 
@@ -72,10 +72,12 @@ port bind, world load). Players are kicked when the server stops and can reconne
 needs an access widener (`qbm.accesswidener`) for a few `MinecraftServer` members. Things that are replaced before
 the restart because the first run closed or consumed them: the level session (lock), the player-data handler,
 `level.dat` (re-read from the restored world), the scoreboard/teams and boss bars (cleared, then loaded from the
-restored files), the network IO flag, the console reader.
+restored files), the network IO flag and the console input (the old console reader is retired, see below).
 
 What is restored (measured on a dev server, 5 restores in a row, alternating two slots, plus one failed restore):
-- Every file of the world folder is identical to the slot (hash of all files, taken right after the swap, before the new server run touches anything).
+- `restart` mode: every file of the world folder is identical to the slot (hash of all files, taken right after the swap).
+- `inplace` mode: measured when the server prints `Done`, 25 of 29 files were identical to the slot; the other 4 (chunk files
+  near the spawn) had already been rewritten by the new server run (their modification time is after the swap).
 - From `level.dat`: game time, day time, weather, game rules, spawn point, `scoreboard.dat` (objectives, scores,
   teams), custom boss bars. Objectives, teams and boss bars created after the backup are gone after the restore.
 - The first and later saves (`save-all flush`, autosave) and the final `/stop` write a valid `level.dat`.
@@ -86,8 +88,12 @@ and any state that other mods keep in memory (the JVM is not new). `server.prope
 Fabric lifecycle events fire again (`SERVER_STOPPED`, `SERVER_STARTING`, `SERVER_STARTED`, world load/unload), which
 other mods may not expect; only this mod and Fabric API were tested.
 
-Other caveats: each restore leaves one idle daemon `Server console handler` thread and one `Server Watchdog` thread
-behind, and nests a few stack frames (`runServer()` runs inside the previous `shutdown()`); a final `/stop` still
+Console input: only one thread ever reads stdin. `QuickBackup-Stdin` owns it and every server run reads a view of it;
+the previous run's console reader gets EOF and exits. (Without this, readers left over from earlier restores competed
+for the same pipe: 1500 rapid lines with 8 readers lost 3% and mangled 2%; now 1500 of 1500 arrive intact, also after
+5 restores.)
+
+Other caveats: each restore leaves one idle daemon `Server Watchdog` thread behind, and nests a few stack frames (`runServer()` runs inside the previous `shutdown()`); a final `/stop` still
 unwinds cleanly and exits with code 0. If the staging or the swap fails, the server comes back with the original
 world and the error is in the log. If no world exists after a failed swap the server does **not** restart (it would
 generate a new one).
@@ -101,7 +107,7 @@ Differences:
 - `backup_format`: only `plain` or `zip` (`compress_level` 0-9 for zip). No `tar*`.
 - `minimum_permission_level` uses vanilla permission levels (0-4), not MCDR's. New key `upload` (default 2).
 - No `enable_copy_file_range` or `concurrent_copy_workers`.
-- `world_names`: on 1.19.4 the Nether and End live inside `world/`, so `["world"]` is enough
+- `world_names`: on 1.20.1 the Nether and End live inside `world/`, so `["world"]` is enough
   (adjust if your `level-name` differs).
 
 New keys:
@@ -141,4 +147,4 @@ limit applies.
 ## If Loom/Yarn does not compile
 
 The versions are in `gradle.properties`. If one no longer exists on the Fabric Maven, adjust them from
-https://fabricmc.net/develop/ picking 1.19.4.
+https://fabricmc.net/develop/ picking 1.20.1.
