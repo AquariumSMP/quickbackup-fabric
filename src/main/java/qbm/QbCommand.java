@@ -219,6 +219,16 @@ public final class QbCommand {
         }
     }
 
+    /** Drops the pending restore (its slot number may now mean another backup) and tells players if it was still valid. */
+    private static void cancelPending(MinecraftServer server, String why) {
+        if (pendingSlot < 0) return;
+        if (System.currentTimeMillis() <= pendingExpiresAt) {
+            broadcast(server, info("Pending restore of slot " + pendingSlot + " cancelled because " + why
+                    + ". Check /qb list and run /qb back again."));
+        }
+        pendingSlot = -1;
+    }
+
     private static boolean idle() {
         return !busy && countdown == null && !stopping;
     }
@@ -246,14 +256,7 @@ public final class QbCommand {
             return 0;
         }
 
-        if (pendingSlot >= 0) {
-            // The backup may shift slots, so the pending number could refer to another backup.
-            if (System.currentTimeMillis() <= pendingExpiresAt) {
-                broadcast(server, info("Pending restore of slot " + pendingSlot
-                        + " cancelled because a new backup was started. Check /qb list and run /qb back again."));
-            }
-            pendingSlot = -1;
-        }
+        cancelPending(server, "a new backup was started"); // the rotation shifts slot numbers
 
         long start = System.currentTimeMillis();
         backup = CompletableFuture.supplyAsync(() -> {
@@ -685,7 +688,8 @@ public final class QbCommand {
     }
 
     private static int reload(ServerCommandSource src) {
-        if (busy || stopping) {
+        // Not during the countdown: tick() reads the manager (backup_path) when it ends.
+        if (!idle()) {
             src.sendError(Text.literal("Another operation is in progress."));
             return 0;
         }
@@ -695,6 +699,7 @@ public final class QbCommand {
             src.sendError(Text.literal("Error reloading the configuration: " + e.getMessage()));
             return 0;
         }
+        cancelPending(src.getServer(), "the configuration was reloaded");
         armSchedule(src.getServer());
         src.sendFeedback(() -> ok("Configuration reloaded."), true);
         return 1;
