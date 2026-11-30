@@ -281,10 +281,63 @@ def report(env):
         print(scrub(s.tail(), env.dir), file=sys.stderr)
 
 
+def pending(cmd):
+    """A backup between `qb back` and `qb confirm` may shift the slots: confirm must not restore anything."""
+    def rejected(s, m, why):
+        i = s.wait(r"No restore is waiting for confirmation", m, T_CMD, forbid=r"Restoring slot \d+ in")
+        print(f"  {why}: rejected ({s.lines[i].split(']: ', 1)[-1]})", flush=True)
+
+    # Manual backup between back and confirm.
+    env = Env(cmd, {"restore_mode": "inplace", "max_slots": 3})
+    try:
+        s = env.start()
+        cmd_ok(s, "qb make A", r"Backup created")
+        cmd_ok(s, "qb make B", r"Backup created")
+        cmd_ok(s, "qb back 2", r"You are about to restore slot 2")
+        mk = s.mark()
+        cmd_ok(s, "qb make C", r"Backup created")
+        m = s.mark()
+        s.send("qb confirm")
+        rejected(s, m, "manual")  # checked first so a missing message does not hide the real failure
+        if s.find(r"Pending restore of slot 2 cancelled", mk) is None:
+            raise Fail("no cancellation message after the backup")
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+    # Scheduled backup between back and confirm, inside the original 60 s window.
+    env = Env(cmd, {"restore_mode": "inplace", "max_slots": 3, "schedule_enabled": True,
+                    "schedule_interval_minutes": 1})
+    try:
+        s = env.start()
+        cmd_ok(s, "qb make A", r"Backup created")
+        s.wait(r"Scheduled backups every 1 min", 0, T_CMD)
+        time.sleep(30)
+        cmd_ok(s, "qb back 1", r"You are about to restore slot 1")
+        m = s.mark()
+        s.wait(r"Creating backup", m, 45)
+        s.wait(r"Backup created", m, T_CMD)
+        m = s.mark()
+        s.send("qb confirm")
+        rejected(s, m, "scheduled")
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
 SCENARIOS = {
     "schedule": lambda c: schedule(c),
     "restart": lambda c: restore(c, "restart"),
     "inplace": lambda c: restore(c, "inplace"),
+    "pending": lambda c: pending(c),
 }
 
 
