@@ -12,9 +12,11 @@ import signal
 import socket
 import subprocess
 import sys
+import stat
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -333,11 +335,85 @@ def pending(cmd):
         env.close()
 
 
+def shutdown(cmd):
+    """`stop` during a backup: the copy must finish before vanilla saves the world."""
+    size = 256 * 1024 * 1024
+    r2 = {"endpoint_url": "http://127.0.0.1:1", "access_key_id": "fake", "secret_access_key": "fake",
+          "bucket_name": "fake", "auto_upload": True}
+    env = Env(cmd, {"backup_format": "zip", "compress_level": 9, "max_slots": 3, "r2": r2})
+    try:
+        s = env.start()
+        with open(env.dir / "world" / "e2e-random.bin", "wb") as f:
+            for _ in range(size // (1 << 20)):
+                f.write(os.urandom(1 << 20))
+        m = s.mark()
+        s.send("qb make shutdown")
+        s.wait(r"Creating backup", m, T_CMD)
+        s.send("stop")
+        s.wait_exit(0)
+        created, saving = s.find(r"\] Backup created", m), s.find(r"Saving worlds", m)
+        if s.find(r"Backup failed", m) is not None:
+            raise Fail("backup failed")
+        if saving is None:
+            raise Fail("no 'Saving worlds' line")
+        if created is None:
+            raise Fail("'Saving worlds' appeared and the server exited without 'Backup created'")
+        if created > saving:
+            raise Fail(f"'Saving worlds' (line {saving}) came before 'Backup created' (line {created})")
+        print(f"  'Backup created' at log line {created}, 'Saving worlds' at {saving}", flush=True)
+        meta = info(env, 1)
+        if meta["comment"] != "shutdown" or meta["size"] <= 0:
+            raise Fail("slot 1 info is wrong")
+        with zipfile.ZipFile(env.dir / "qb_multi" / "slot1" / "backup.zip") as z:
+            if z.testzip() is not None:
+                raise Fail("corrupt zip")
+            if z.getinfo("world/e2e-random.bin").file_size != size:
+                raise Fail("random file is incomplete in the zip")
+        if s.find(r"Automatic R2 upload skipped", m) is None:
+            raise Fail("auto upload was not skipped")
+        if s.find(r"Uploading slot", m) is not None:
+            raise Fail("an upload was started during shutdown")
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+    # A failing copy must not block the final save, and the server must start again afterwards.
+    if os.geteuid() == 0:
+        print("  skipping the failed-copy case: running as root", flush=True)
+        return
+    env = Env(cmd, {"max_slots": 3})
+    bad = env.dir / "qb_multi" / "tmp_new"
+    try:
+        s = env.start()
+        bad.mkdir(parents=True)
+        (bad / "x").write_text("x")
+        bad.chmod(0)
+        cmd_ok(s, "qb make fails", r"Backup failed")
+        m = s.mark()
+        s.send("stop")
+        s.wait(r"Saving worlds", m, T_EXIT)
+        s.wait_exit(0)
+        bad.chmod(stat.S_IRWXU)
+        s = env.start()
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            bad.chmod(stat.S_IRWXU)
+        env.close()
+
+
 SCENARIOS = {
     "schedule": lambda c: schedule(c),
     "restart": lambda c: restore(c, "restart"),
     "inplace": lambda c: restore(c, "inplace"),
     "pending": lambda c: pending(c),
+    "shutdown": lambda c: shutdown(c),
 }
 
 
