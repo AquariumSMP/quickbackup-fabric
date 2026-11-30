@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Server regression tests: launches the dev server in a temp directory and drives it through stdin.
+
+Usage: python3 tests/e2e.py [scenario ...]   (no arguments: all). Needs Python 3, JDK 17 and a POSIX system.
+Never touches run/: every server runs with a fresh temp directory as its working directory.
+"""
+import contextlib
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TOTAL_LIMIT = 20 * 60
+T_START, T_CMD, T_EXIT, T_GRADLE = 180, 60, 120, 600
+
+
+class Fail(Exception):
+    pass
+
+
+def scrub(s, *paths):
+    for p in list(paths) + [str(ROOT), os.path.expanduser("~")]:
+        s = s.replace(str(p), "<path>")
+    return s
+
+
+class Server:
+    def __init__(self, cmd, cwd):
+        self.cwd = Path(cwd)
+        self.lines, self.eof = [], False
+        self.cond = threading.Condition()
+        self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace",
+                                     start_new_session=True)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            with self.cond:
+                self.lines.append(line.rstrip("\n"))
+                self.cond.notify_all()
+        with self.cond:
+            self.eof = True
+            self.cond.notify_all()
+
+    def mark(self):
+        with self.cond:
+            return len(self.lines)
+
+    def send(self, text):
+        try:
+            self.proc.stdin.write(text + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            raise Fail("server stdin closed while sending: " + text)
+
+    def wait(self, regex, since, timeout=T_CMD, forbid=None):
+        """Index of the first line >= since matching regex. Fails on timeout, a forbidden line or an exit."""
+        rx, fx = re.compile(regex), re.compile(forbid) if forbid else None
+        deadline, i = time.monotonic() + timeout, since
+        with self.cond:
+            while True:
+                while i < len(self.lines):
+                    if fx and fx.search(self.lines[i]):
+                        raise Fail("forbidden output: " + self.lines[i])
+                    if rx.search(self.lines[i]):
+                        return i
+                    i += 1
+                if self.eof:
+                    raise Fail("server exited before: " + regex)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Fail("timeout waiting for: " + regex)
+                self.cond.wait(min(left, 0.5))
+
+    def find(self, regex, since):
+        """Like wait() but returns None instead of waiting."""
+        rx = re.compile(regex)
+        with self.cond:
+            for i in range(since, len(self.lines)):
+                if rx.search(self.lines[i]):
+                    return i
+        return None
+
+    def expect_absent(self, regex, since, seconds):
+        rx, end = re.compile(regex), time.monotonic() + seconds
+        with self.cond:
+            while time.monotonic() < end:
+                for i in range(since, len(self.lines)):
+                    if rx.search(self.lines[i]):
+                        raise Fail("unexpected output: " + self.lines[i])
+                if self.eof:
+                    raise Fail("server exited while expecting silence")
+                self.cond.wait(0.5)
+
+    def wait_exit(self, code=0, timeout=T_EXIT):
+        try:
+            rc = self.proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise Fail("server did not exit")
+        self.reader.join(10)
+        if rc != code:
+            raise Fail(f"exit code {rc}, expected {code}")
+
+    def tail(self, n=150):
+        with self.cond:
+            return "\n".join(self.lines[-n:])
+
+    def kill(self):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            self.proc.wait(10)
+        self.reader.join(10)
+
+
+class Env:
+    """Temp server directory + launch command. Tracks every server it started so cleanup can kill them."""
+
+    def __init__(self, cmd, config):
+        self.cmd, self.config, self.servers = cmd, config, []
+        self.tmp = tempfile.TemporaryDirectory(prefix="qb-e2e-")
+        self.dir = Path(self.tmp.name).resolve()
+        if ROOT in self.dir.parents or self.dir == ROOT:
+            raise Fail("temp directory is inside the repo")
+        (self.dir / "eula.txt").write_text("eula=true\n")
+        (self.dir / "config").mkdir()
+        (self.dir / "config" / "QuickBackupM.json").write_text(json.dumps(config))
+        self.port = free_port()
+        (self.dir / "server.properties").write_text("\n".join([
+            "server-ip=127.0.0.1", f"server-port={self.port}", "online-mode=false",
+            "level-type=minecraft\\:flat", "generate-structures=false", "allow-nether=false",
+            "view-distance=3", "simulation-distance=3", "enable-rcon=false", "enable-query=false",
+            "spawn-protection=0", ""]))
+
+    def start(self):
+        s = Server(self.cmd, self.dir)
+        self.servers.append(s)
+        s.wait(r"Done \(", 0, T_START)
+        for d in ("world", "logs", "config/QuickBackupM.json"):
+            if not (self.dir / d).exists():
+                raise Fail("missing " + d + ": the server is not running in the temp directory")
+        return s
+
+    def close(self):
+        for s in self.servers:
+            s.kill()
+        self.tmp.cleanup()
+
+
+def free_port():
+    while True:
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        if port != 25565:
+            return port
+
+
+def launch_command():
+    try:
+        subprocess.run(["./gradlew", "--no-daemon", "-q", "e2eCommand"], cwd=ROOT, check=True, timeout=T_GRADLE,
+                       start_new_session=False)
+    except subprocess.TimeoutExpired:
+        raise Fail("gradle timed out")
+    cmd = (ROOT / "build" / "e2e-command.txt").read_text().split("\n")
+    if any(re.search(r"gameDir|/run(-[\d.]+)?(/|$)", a) for a in cmd):
+        raise Fail("launch command overrides the game directory")
+    return cmd
+
+
+def info(env, slot):
+    return json.loads((env.dir / "qb_multi" / f"slot{slot}" / "info.json").read_text())
+
+
+def cmd_ok(s, command, regex, timeout=T_CMD, retries=1):
+    """Sends a command and waits for its success line, retrying (chunks may not be loaded yet)."""
+    for attempt in range(retries):
+        m = s.mark()
+        s.send(command)
+        try:
+            return s.wait(regex, m, timeout if retries == 1 else 5)
+        except Fail:
+            if attempt == retries - 1:
+                raise
+            time.sleep(1)
+
+
+def check_eventually(s, command, token, seconds=30):
+    end = time.monotonic() + seconds
+    while True:
+        m = s.mark()
+        s.send(command)
+        try:
+            s.wait(r"\[Server\] " + token, m, 3)
+            return
+        except Fail:
+            if time.monotonic() > end:
+                raise Fail("never saw " + token)
+
+
+# ---------------------------------------------------------------- scenarios
+
+def schedule(cmd):
+    env = Env(cmd, {"schedule_enabled": True, "schedule_interval_minutes": 1, "max_slots": 3})
+    try:
+        s = env.start()
+        sched = r"Scheduled backups every 1 min"
+        s.wait(sched, 0, T_CMD)
+        time.sleep(30)
+        m = s.mark()
+        s.send("qb make reset")
+        s.wait(r"Backup created", m, T_CMD)
+        i = s.wait(sched, m, T_CMD)
+        t1, m2 = time.monotonic(), s.mark()
+        # The old timer (armed at start) would fire in the next 30 s; a restarted one only 60 s from now.
+        s.expect_absent(r"Creating backup", i, 50)
+        s.wait(r"Creating backup", i, 40)
+        gap = time.monotonic() - t1
+        if not 50 <= gap <= 75:
+            raise Fail(f"next scheduled backup after {gap:.0f} s, expected 50-75 s")
+        s.wait(r"Backup created", m2, T_CMD)
+        if info(env, 1)["comment"] != "Scheduled backup":
+            raise Fail("slot 1 is not the scheduled backup")
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
+def restore(cmd, mode):
+    env = Env(cmd, {"restore_mode": mode, "max_slots": 3})
+    try:
+        s = env.start()
+        cmd_ok(s, "forceload add 0 0", r"force loaded")
+        cmd_ok(s, "setblock 0 100 0 minecraft:diamond_block", r"Changed the block", retries=20)
+        cmd_ok(s, "scoreboard objectives add e2e dummy", r"Created new objective")
+        cmd_ok(s, "scoreboard players set marker e2e 1", r"Set \[e2e\] for marker to 1")
+        cmd_ok(s, "qb make restoretest", r"Backup created")
+        cmd_ok(s, "setblock 0 100 0 minecraft:stone", r"Changed the block")
+        cmd_ok(s, "scoreboard players set marker e2e 2", r"Set \[e2e\] for marker to 2")
+        cmd_ok(s, "scoreboard objectives add after dummy", r"Created new objective")
+        cmd_ok(s, "qb back 1", r"You are about to restore slot 1")
+        m = s.mark()
+        s.send("qb confirm")
+        done = s.wait(r"Restore of slot 1 complete", m, T_EXIT, forbid=r"Restore of slot \d+ (failed|aborted)")
+        if mode == "restart":
+            s.wait_exit(0)
+            s = env.start()
+        else:
+            s.wait(r"Done \(", done, T_START)
+            if s.proc.poll() is not None:
+                raise Fail("process exited in inplace mode")
+        check_eventually(s, "execute if block 0 100 0 minecraft:diamond_block run say E2E_BLOCK_OK", "E2E_BLOCK_OK")
+        check_eventually(s, "execute if score marker e2e matches 1 run say E2E_SCORE_OK", "E2E_SCORE_OK")
+        cmd_ok(s, "scoreboard objectives add after dummy", r"Created new objective")  # was removed by the restore
+        cmd_ok(s, "qb make second", r"Backup created")  # busy/stopping state was reset
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
+def report(env):
+    for s in env.servers[-1:]:
+        print(scrub(s.tail(), env.dir), file=sys.stderr)
+
+
+SCENARIOS = {
+    "schedule": lambda c: schedule(c),
+    "restart": lambda c: restore(c, "restart"),
+    "inplace": lambda c: restore(c, "inplace"),
+}
+
+
+def main():
+    names = sys.argv[1:] or list(SCENARIOS)
+    for n in names:
+        if n not in SCENARIOS:
+            sys.exit(f"unknown scenario {n}; known: {' '.join(SCENARIOS)}")
+    signal.signal(signal.SIGINT, lambda *a: sys.exit(130))
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
+    signal.signal(signal.SIGALRM, lambda *a: sys.exit("total time limit exceeded"))
+    signal.alarm(TOTAL_LIMIT)
+    try:
+        cmd = launch_command()
+        for n in names:
+            t = time.monotonic()
+            SCENARIOS[n](cmd)
+            print(f"PASS {n} ({time.monotonic() - t:.0f} s)", flush=True)
+    except Fail as e:
+        print("FAIL:", scrub(str(e)), file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
