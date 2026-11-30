@@ -16,18 +16,41 @@ The jar ends up in `build/libs/quickbackup-fabric-1.0.0.jar`. Drop it in `mods/`
 
 > Use `./gradlew` (Gradle 8.5), not a newer system `gradle`: Loom 1.3 may not work with it.
 
+Tests: `./gradlew build` also runs the unit tests (JUnit). `python3 tests/e2e.py [scenario ...]` starts the dev server
+in a temporary directory and checks the schedule and both restore modes end to end (needs Python 3, JDK 17 and a POSIX
+system; it never touches `run/`). CI runs both.
+
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `/qb make [comment]` | Backup into slot 1; the others shift back |
-| `/qb back [slot]` | Prepares the restore of a slot (default 1) |
-| `/qb confirm` / `/qb abort` | Confirm or cancel (60 s to confirm, then a 10 s countdown with a clickable `[Abort]`) |
-| `/qb del [slot]` | Delete a slot |
-| `/qb rename <slot> <comment>` | Change the comment |
-| `/qb list` | List the slots (clicking a line suggests `/qb back N`) |
-| `/qb upload [slot]` | Upload a slot (default 1) to Cloudflare R2 |
-| `/qb reload` | Reload `config/QuickBackupM.json` (also re-arms the scheduler) |
+Players type `/qb ...`; the server console types `qb ...`. Slots go from 1 to `max_slots` (at most 5).
+
+| Command | Default level | Details and example |
+|---|---:|---|
+| `/qb` | 0 | Shows help; uses the `list` permission. |
+| `/qb make [comment]` | 2 | The comment can contain spaces; default is empty. Uses the first empty slot, otherwise the highest-numbered unprotected one; if all are protected, it fails. Earlier slots shift up. A successful manual backup restarts the schedule. `/qb make before the dragon fight` |
+| `/qb back [slot]` | 2 | Slot defaults to 1. Only prepares the restore and starts the 60 s confirmation window. Running it successfully again replaces the pending choice. `/qb back 2` |
+| `/qb confirm` | 2 | No arguments. Starts the 10 s countdown for the pending restore; the restore then stops the server. |
+| `/qb abort` | 2 | No arguments. Cancels a pending restore or countdown, but not once the server is stopping. |
+| `/qb del [slot]` | 2 | Slot defaults to 1. **Deletes immediately, without confirmation, even if the slot is protected.** Leaves a gap that the next backup fills. `/qb del 3` |
+| `/qb rename <slot> <comment>` | 2 | Both are required; the comment can contain spaces. `/qb rename 2 stable base` |
+| `/qb list` | 0 | Lists slots up to `max_slots` with date, size, format and comment, and mentions hidden slots. Clicking a row suggests `/qb back N`. |
+| `/qb upload [slot]` | 2 | Slot defaults to 1. Needs R2 (see below); overwrites the same object key each time. `/qb upload 2` |
+| `/qb reload` | 3 | No arguments. Reloads and rewrites `config/QuickBackupM.json`, then restarts the schedule timer if scheduling is enabled; otherwise it stays off. |
+
+Typical restore: `/qb list`, `/qb back 2`, read the prompt, `/qb confirm` (or `/qb abort`). The two restore modes, the
+`qb_multi/overwrite/` folder and the external restarter that `restart` mode needs are explained in
+[How a restore works](#how-a-restore-works). A failed restore in `restart` mode still exits the process; the world is
+left untouched or rolled back, and the error is in the log.
+
+Notes:
+- Permission keys match the subcommand names, in `minimum_permission_level`. **Every subcommand sits under the root
+  `/qb` node, which uses the `list` permission, so a user needs both that level and the subcommand's level.** Raising
+  `list` can therefore block the other commands. After changing permissions in-game a player's suggestions may be out
+  of date until their command tree refreshes, but the server always checks the current level.
+- A pending restore is shared by the whole server, not tied to a player: anyone with permission can confirm or abort it.
+- `make`, `back`, `confirm`, `del`, `rename` and `upload` are refused while another operation (backup, upload,
+  countdown, stop) is running. `reload` is refused only while busy or stopping, so it also works during the countdown.
+  `list` always works. `abort` can cancel a pending restore even during a backup or upload.
 
 ## How a restore works
 
@@ -115,7 +138,7 @@ New keys:
 | Key | Default | Meaning |
 |---|---|---|
 | `schedule_enabled` | `false` | Run `/qb make` automatically (comment "Scheduled backup", creator "Scheduler"). Skipped if another operation is in progress. |
-| `schedule_interval_minutes` | `60` | Interval in minutes (minimum 1). Armed at server start and on `/qb reload`. |
+| `schedule_interval_minutes` | `60` | Interval in minutes (minimum 1). Armed at server start and on `/qb reload`, and restarted after each successful manual `/qb make`. |
 | `max_slots` | `5` | Number of slots: minimum 1, maximum 5 (values outside that range are clamped). `slots` only sets the delete protection per slot; slots past the end of that list are unprotected, and list entries beyond `max_slots` are ignored. Lowering the limit hides the higher slots but nothing is deleted: `/qb list` and the log mention them, and raising the limit brings them back. |
 | `restore_mode` | `"restart"` | `"restart"`: the process exits after a restore (needs an external restarter). `"inplace"`: the server starts again in the same JVM. Unknown values fall back to `"restart"`. |
 | `r2` | see below | Cloudflare R2 upload |

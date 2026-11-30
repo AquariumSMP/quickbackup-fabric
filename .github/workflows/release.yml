@@ -24,6 +24,9 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME does not match mod_version $version"; exit 1; }
       - name: Build
         run: ./gradlew build --no-daemon
+      - name: Server regression tests
+        timeout-minutes: 20
+        run: python3 tests/e2e.py
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

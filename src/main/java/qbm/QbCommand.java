@@ -257,6 +257,9 @@ public final class QbCommand {
                 double secs = (System.currentTimeMillis() - start) / 1000.0;
                 broadcast(server, ok(String.format(Locale.ROOT, "Backup created in slot 1 (%s, %.1f s)",
                         formatSize(result.size), secs)));
+                if (src != null && server.isRunning()) {
+                    armSchedule(server); // manual backup restarts the schedule countdown; not after SERVER_STOPPING cancelled it
+                }
                 if (QuickBackupMod.config().r2.auto_upload) {
                     upload(server, null, 1);
                 }
