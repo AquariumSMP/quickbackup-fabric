@@ -239,6 +239,15 @@ public final class QbCommand {
             return 0;
         }
 
+        if (pendingSlot >= 0) {
+            // The backup may shift slots, so the pending number could refer to another backup.
+            if (System.currentTimeMillis() <= pendingExpiresAt) {
+                broadcast(server, info("Pending restore of slot " + pendingSlot
+                        + " cancelled because a new backup was started. Check /qb list and run /qb back again."));
+            }
+            pendingSlot = -1;
+        }
+
         long start = System.currentTimeMillis();
         CompletableFuture.supplyAsync(() -> {
             try {
