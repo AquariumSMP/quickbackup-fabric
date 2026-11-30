@@ -28,14 +28,16 @@ Players type `/qb ...`; the server console types `qb ...`. Slots go from 1 to `m
 |---|---:|---|
 | `/qb` | 0 | Shows help; uses the `list` permission. |
 | `/qb make [comment]` | 2 | The comment can contain spaces; default is empty. Uses the first empty slot, otherwise the highest-numbered unprotected one; if all are protected, it fails. Earlier slots shift up. A successful manual backup restarts the schedule. `/qb make before the dragon fight` |
-| `/qb back [slot]` | 2 | Slot defaults to 1. Only prepares the restore and starts the 60 s confirmation window. Running it successfully again replaces the pending choice. `/qb back 2` |
-| `/qb confirm` | 2 | No arguments. Starts the 10 s countdown for the pending restore; the restore then stops the server. |
+| `/qb back [slot]` | 2 | Slot defaults to 1. Only prepares the restore and starts the 60 s confirmation window. Running it successfully again replaces the pending choice. Starting any backup (manual or scheduled) cancels it, because the slots shift: run `/qb back` again afterwards. `/qb back 2` |
+| `/qb confirm` | 2 | No arguments. Starts the 10 s countdown for the pending restore (refused if a backup started since `/qb back`); the restore then stops the server. |
 | `/qb abort` | 2 | No arguments. Cancels a pending restore or countdown, but not once the server is stopping. |
 | `/qb del [slot]` | 2 | Slot defaults to 1. **Deletes immediately, without confirmation, even if the slot is protected.** Leaves a gap that the next backup fills. `/qb del 3` |
 | `/qb rename <slot> <comment>` | 2 | Both are required; the comment can contain spaces. `/qb rename 2 stable base` |
 | `/qb list` | 0 | Lists slots up to `max_slots` with date, size, format and comment, and mentions hidden slots. Clicking a row suggests `/qb back N`. |
 | `/qb upload [slot]` | 2 | Slot defaults to 1. Needs R2 (see below); overwrites the same object key each time. `/qb upload 2` |
 | `/qb reload` | 3 | No arguments. Reloads and rewrites `config/QuickBackupM.json`, then restarts the schedule timer if scheduling is enabled; otherwise it stays off. |
+
+Known bugs and their fixes are listed in [docs/BUGS.md](docs/BUGS.md).
 
 Typical restore: `/qb list`, `/qb back 2`, read the prompt, `/qb confirm` (or `/qb abort`). The two restore modes, the
 `qb_multi/overwrite/` folder and the external restarter that `restart` mode needs are explained in
