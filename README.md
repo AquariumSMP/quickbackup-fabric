@@ -37,6 +37,11 @@ Players type `/qb ...`; the server console types `qb ...`. Slots go from 1 to `m
 | `/qb upload [slot]` | 2 | Slot defaults to 1. Needs R2 (see below); overwrites the same object key each time. `/qb upload 2` |
 | `/qb reload` | 3 | No arguments. Reloads and rewrites `config/QuickBackupM.json`, then restarts the schedule timer if scheduling is enabled; otherwise it stays off. |
 
+Stopping the server during a backup waits for the copy to finish before the world is saved. This can delay
+shutdown, so the supervisor's stop timeout (for example systemd `TimeoutStopSec`) must cover the remaining copy **and**
+the final save, or the process may be killed before it saves. `auto_upload` is skipped while the server is stopping
+(run `/qb upload 1` after the restart); a manual or already running upload can still be interrupted when the JVM exits.
+
 Known bugs and their fixes are listed in [docs/BUGS.md](docs/BUGS.md).
 
 Typical restore: `/qb list`, `/qb back 2`, read the prompt, `/qb confirm` (or `/qb abort`). The two restore modes, the

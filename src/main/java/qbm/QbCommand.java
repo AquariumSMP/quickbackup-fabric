@@ -38,17 +38,22 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
 import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
 
-/** The /qb commands. All state is touched only from the main server thread. */
+/**
+ * The /qb commands. State is touched from the main server thread; during shutdown a backup's completion callback
+ * runs inline on the IO thread (server.execute() runs inline once the server is stopped), see awaitBackup.
+ */
 public final class QbCommand {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final long CONFIRM_WINDOW_MS = 60_000;
@@ -73,6 +78,8 @@ public final class QbCommand {
     private static int secondsLeft = 0;
     private static boolean stopping = false;
     private static ScheduledFuture<?> schedule = null;
+    // Last backup (the whole chain, including its callback), waited for by awaitBackup at SERVER_STOPPING.
+    private static CompletableFuture<SlotInfo> backup = null;
     // Inplace restore: staging started when the countdown ended, consumed by onServerStopped.
     private static CompletableFuture<Path> inplaceStage = null;
     private static BackupManager inplaceMgr = null;
@@ -249,7 +256,7 @@ public final class QbCommand {
         }
 
         long start = System.currentTimeMillis();
-        CompletableFuture.supplyAsync(() -> {
+        backup = CompletableFuture.supplyAsync(() -> {
             try {
                 return mgr.makeBackup(comment, creator);
             } catch (IOException e) {
@@ -266,11 +273,17 @@ public final class QbCommand {
                 double secs = (System.currentTimeMillis() - start) / 1000.0;
                 broadcast(server, ok(String.format(Locale.ROOT, "Backup created in slot 1 (%s, %.1f s)",
                         formatSize(result.size), secs)));
-                if (src != null && server.isRunning()) {
-                    armSchedule(server); // manual backup restarts the schedule countdown; not after SERVER_STOPPING cancelled it
+                boolean active = server.isRunning() && !server.isStopped();
+                if (src != null && active) {
+                    armSchedule(server); // manual backup restarts the schedule countdown; not during shutdown
                 }
                 if (QuickBackupMod.config().r2.auto_upload) {
-                    upload(server, null, 1);
+                    if (active) {
+                        upload(server, null, 1);
+                    } else {
+                        // IO is a daemon thread: JVM exit would kill the upload and leave a temp zip behind.
+                        QuickBackupMod.LOGGER.warn("Automatic R2 upload skipped: the server is stopping; run /qb upload 1 after restart");
+                    }
                 }
             }
         }));
@@ -339,6 +352,30 @@ public final class QbCommand {
         // ponytail: fixed interval; cron expressions if ever needed.
         schedule = TIMER.scheduleAtFixedRate(() -> server.execute(() -> scheduledMake(server)), m, m, TimeUnit.MINUTES);
         QuickBackupMod.LOGGER.info("Scheduled backups every {} min", m);
+    }
+
+    /** SERVER_STOPPING: finish the copy before vanilla writes the world, without preventing the final save. */
+    static void awaitBackup(MinecraftServer server) {
+        if (backup == null) return;
+        if (!backup.isDone()) {
+            QuickBackupMod.LOGGER.info("Waiting for the backup to finish before shutdown");
+        }
+        while (true) {
+            try {
+                // whenComplete's future covers an inline callback but does not wait for a queued one to run.
+                backup.get(1, TimeUnit.SECONDS);
+                return;
+            } catch (TimeoutException e) {
+                // After a crash running stays true, so the watchdog still checks this during the wait.
+                server.timeReference = Util.getMeasuringTimeMs();
+            } catch (InterruptedException e) {
+                // Keep waiting and leave the flag cleared: if set, FileChannel I/O in vanilla's final save would fail.
+                QuickBackupMod.LOGGER.warn("Interrupted while waiting for the backup; still waiting");
+            } catch (ExecutionException | RuntimeException e) {
+                QuickBackupMod.LOGGER.warn("Backup did not finish cleanly during shutdown; continuing with the world save", e);
+                return;
+            }
+        }
     }
 
     static void cancelSchedule() {

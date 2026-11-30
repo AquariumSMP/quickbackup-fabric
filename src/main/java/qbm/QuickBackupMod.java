@@ -71,7 +71,10 @@ public class QuickBackupMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 QbCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(QbCommand::armSchedule);
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> QbCommand.cancelSchedule());
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            QbCommand.awaitBackup(server);
+            QbCommand.cancelSchedule();
+        });
         ServerLifecycleEvents.SERVER_STOPPED.register(QbCommand::onServerStopped);
     }
 }
