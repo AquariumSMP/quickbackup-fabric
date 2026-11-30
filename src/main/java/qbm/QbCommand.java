@@ -372,9 +372,8 @@ public final class QbCommand {
                 // After a crash running stays true, so the watchdog still checks this during the wait.
                 server.timeReference = Util.getMeasuringTimeMs();
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                QuickBackupMod.LOGGER.warn("Interrupted while waiting for the backup");
-                return;
+                // Keep waiting and leave the flag cleared: if set, FileChannel I/O in vanilla's final save would fail.
+                QuickBackupMod.LOGGER.warn("Interrupted while waiting for the backup; still waiting");
             } catch (ExecutionException | RuntimeException e) {
                 QuickBackupMod.LOGGER.warn("Backup did not finish cleanly during shutdown; continuing with the world save", e);
                 return;

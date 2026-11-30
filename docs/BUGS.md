@@ -46,8 +46,7 @@ the world, then cancels the schedule. During the wait it refreshes the server wa
 handlers may run before or after this one; only the order against vanilla's save is guaranteed. `auto_upload` is
 skipped while stopping (run `/qb upload 1` after the restart). Tradeoff: a stuck disk delays shutdown indefinitely,
 and a supervisor with a short stop timeout (for example systemd `TimeoutStopSec`) may SIGKILL the process before the
-final save. Set it to cover the remaining copy and the save. If the wait is interrupted, the save goes ahead and may
-overlap the copy.
+final save. Set it to cover the remaining copy and the save. An interrupt does not end the wait.
 
 **Regression test.** `python3 tests/e2e.py shutdown`: `stop` during a 256 MiB zip backup must log `Backup created`
 before `Saving worlds` and leave a valid zip; auto-upload must be skipped; a failing copy must not block the final
