@@ -5,7 +5,7 @@
 - Issue: https://github.com/judamar/quickbackup-fabric/issues/1
 - Severity: high
 - Affected version: 1.0.0
-- Status: fixed in the pending-restore pull request; not released yet.
+- Status: fixed in 1.0.1.
 
 **Impact.** `/qb back N` remembered only the slot number. A backup (manual or scheduled) between `/qb back` and
 `/qb confirm` shifts the slots, so confirming could restore a different backup than the one shown, replacing the live
@@ -29,7 +29,7 @@ then fails, the restore stays cancelled (the safe choice). An expired pending re
 - Issue: https://github.com/judamar/quickbackup-fabric/issues/2
 - Severity: medium
 - Affected version: 1.0.0
-- Status: fixed in the shutdown pull request; not released yet.
+- Status: fixed in 1.0.1.
 
 **Impact.** Stopping the server during a backup let vanilla's final save run in parallel with the copy. In the e2e
 test the backup thread is a daemon, so the JVM could also exit before the copy finished and the backup was lost.
@@ -57,7 +57,7 @@ save. It does not cover a copy that fails while the wait is in progress, a crash
 - Issue: https://github.com/judamar/quickbackup-fabric/issues/6
 - Severity: medium
 - Affected version: 1.0.0
-- Status: fixed in the reload pull request; not released yet.
+- Status: fixed in 1.0.1.
 
 **Impact.** `/qb reload` replaced the config and manager but kept the pending restore, and it was allowed during the
 countdown. If `backup_path` changed, the slot number could mean a different backup. It needs an admin to change the
