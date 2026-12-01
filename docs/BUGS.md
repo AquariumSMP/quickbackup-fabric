@@ -20,8 +20,7 @@ which was no longer A. Abort the countdown when reproducing.
 
 **Fix.** Starting a backup cancels the pending restore and tells the players to run `/qb back` again. If the backup
 then fails, the restore stays cancelled (the safe choice). An expired pending restore is cleared without a message.
-`/qb reload` does not clear it: if `backup_path` changes, the number can point to another backup (not reproduced, not
-covered by this fix).
+`/qb reload` is handled separately (see below).
 
 **Regression test.** `python3 tests/e2e.py pending` (manual and scheduled backup between `back` and `confirm`).
 
@@ -52,3 +51,29 @@ final save. Set it to cover the remaining copy and the save. An interrupt does n
 **Regression test.** `python3 tests/e2e.py shutdown`: `stop` during a 256 MiB zip backup must log `Backup created`
 before `Saving worlds` and leave a valid zip; auto-upload must be skipped; a failing copy must not block the final
 save. It does not cover a copy that fails while the wait is in progress, a crash longer than the watchdog limit, or an IO stall.
+
+## Reload can leave a pending restore pointing at another backup folder
+
+- Issue: https://github.com/judamar/quickbackup-fabric/issues/6
+- Severity: medium
+- Affected version: 1.0.0
+- Status: fixed in the reload pull request; not released yet.
+
+**Impact.** `/qb reload` replaced the config and manager but kept the pending restore, and it was allowed during the
+countdown. If `backup_path` changed, the slot number could mean a different backup. It needs an admin to change the
+config and reload inside the 60 s window or the 10 s countdown.
+
+**Cause.** `reload()` checked only `busy || stopping` and never cleared `pendingSlot`; `tick()` reads the manager when
+the countdown ends.
+
+**Observed.** In a disposable server, both the reload after `back` followed by `confirm`, and the reload during the
+countdown, were accepted and the countdown ran. Those runs were killed before it ended: the contents of a wrong
+restore were not checked.
+
+**Workaround (before the fix).** `/qb abort` before changing `backup_path` and reloading, or run `/qb back` again after.
+
+**Fix.** `reload` is refused while a countdown runs (like the other commands; `/qb abort` first). A successful reload
+cancels the pending restore and tells the players to run `/qb back` again. A failed reload keeps the old config and the
+pending restore.
+
+**Regression test.** `python3 tests/e2e.py reload` (pending restore, reload during the countdown, failed reload).

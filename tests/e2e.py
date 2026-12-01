@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -408,17 +409,82 @@ def shutdown(cmd):
         env.close()
 
 
+def reload_case(cmd, case):
+    """/qb reload must not leave a pending restore or a countdown pointing at another backup folder."""
+    env = Env(cmd, {"restore_mode": "inplace", "max_slots": 3, "backup_path": "./qb_one"})
+    conf = env.dir / "config" / "QuickBackupM.json"
+
+    def set_config(**kw):
+        c = json.loads(conf.read_text())
+        c.update(kw)
+        conf.write_text(json.dumps(c))
+
+    try:
+        s = env.start()
+        cmd_ok(s, "qb make one", r"Backup created")
+        # A second folder whose slot 1 is a different backup.
+        shutil.copytree(env.dir / "qb_one", env.dir / "qb_two")
+        meta = env.dir / "qb_two" / "slot1" / "info.json"
+        j = json.loads(meta.read_text())
+        j["comment"] = "two"
+        meta.write_text(json.dumps(j))
+        cmd_ok(s, "qb back 1", r"You are about to restore slot 1 \(.*, one\)")
+        if case == "pending":
+            set_config(backup_path="./qb_two")
+            mk = s.mark()
+            cmd_ok(s, "qb reload", r"Configuration reloaded")
+            m = s.mark()
+            s.send("qb confirm")
+            s.wait(r"No restore is waiting for confirmation", m, T_CMD, forbid=r"Restoring slot \d+ in")
+            if s.find(r"Pending restore of slot 1 cancelled", mk) is None:
+                raise Fail("no cancellation message after the reload")
+        elif case == "countdown":
+            m = s.mark()
+            s.send("qb confirm")
+            s.wait(r"Restoring slot 1 in", m, T_CMD)
+            set_config(backup_path="./qb_two")
+            m = s.mark()
+            s.send("qb reload")
+            s.wait(r"Another operation is in progress", m, T_CMD, forbid=r"Configuration reloaded")
+            cmd_ok(s, "qb abort", r"Restore cancelled")
+            s.expect_absent(r"Stopping the server to restore", m, 12)
+        else:  # failed reload keeps the old config and the pending restore
+            conf.write_text("{ not json")
+            m = s.mark()
+            s.send("qb reload")
+            s.wait(r"Error reloading the configuration", m, T_CMD, forbid=r"Configuration reloaded")
+            m = s.mark()
+            s.send("qb confirm")
+            s.wait(r"Restoring slot 1 in", m, T_CMD, forbid=r"No restore is waiting")
+            cmd_ok(s, "qb abort", r"Restore cancelled")
+            m = s.mark()
+            s.send("qb list")
+            s.wait(r"\[1\] .*\| one", m, T_CMD)  # still the old backup folder
+        print(f"  reload/{case}: ok", flush=True)
+        s.send("stop")
+        s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
 SCENARIOS = {
     "schedule": lambda c: schedule(c),
     "restart": lambda c: restore(c, "restart"),
     "inplace": lambda c: restore(c, "inplace"),
     "pending": lambda c: pending(c),
     "shutdown": lambda c: shutdown(c),
+    "reload": lambda c: [reload_case(c, k) for k in ("pending", "countdown", "failed")],
+    "reload-pending": lambda c: reload_case(c, "pending"),
+    "reload-countdown": lambda c: reload_case(c, "countdown"),
+    "reload-failed": lambda c: reload_case(c, "failed"),
 }
 
 
 def main():
-    names = sys.argv[1:] or list(SCENARIOS)
+    names = sys.argv[1:] or [n for n in SCENARIOS if "-" not in n]
     for n in names:
         if n not in SCENARIOS:
             sys.exit(f"unknown scenario {n}; known: {' '.join(SCENARIOS)}")
