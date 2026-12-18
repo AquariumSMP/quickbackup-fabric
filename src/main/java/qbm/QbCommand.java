@@ -454,6 +454,13 @@ public final class QbCommand {
         if (countdown == null || stopping) {
             return;
         }
+        // After `stop`, server.execute() runs inline on TIMER, so the countdown keeps ticking: never restore then.
+        if (!server.isRunning() || server.isStopped()) {
+            countdown.cancel(false);
+            countdown = null;
+            QuickBackupMod.LOGGER.warn("Restore of slot {} cancelled: the server is stopping", countdownSlot);
+            return;
+        }
         if (secondsLeft <= 0) {
             stopping = true;
             countdown.cancel(false);

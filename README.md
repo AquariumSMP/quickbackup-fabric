@@ -17,7 +17,7 @@ The jar ends up in `build/libs/quickbackup-fabric-1.0.1.jar`. Drop it in `mods/`
 > Use `./gradlew` (Gradle 8.5), not a newer system `gradle`: Loom 1.3 may not work with it.
 
 Tests: `./gradlew build` also runs the unit tests (JUnit). `python3 tests/e2e.py [scenario ...]` starts the dev server
-in a temporary directory and checks the schedule and both restore modes end to end (needs Python 3, JDK 17 and a POSIX
+in a temporary directory and checks the schedule and both restore modes end to end (needs Python 3, JDK 17 with `jdb` and a POSIX
 system; it never touches `run/`). CI runs both.
 
 ## Commands
@@ -85,7 +85,7 @@ Notes:
 
 ### Crash safety
 
-- Nothing is written before the countdown ends, so a `/stop` or crash during the countdown restores nothing.
+- Nothing is written before the countdown ends, so a `/stop` or crash during the countdown cancels the restore.
 - A `qb_restore_*` folder left by a process killed while staging is deleted at the next boot; the world was never touched.
 - Just before the two renames a marker `qb_multi/swap_in_progress` is written, and removed after them. If the process
   is killed in between (the world could be missing, and vanilla would generate a fresh one), the next boot rolls
@@ -132,6 +132,9 @@ generate a new one).
 
 Same names as the original plugin: `slots` (with `delete_protection` in seconds), `backup_path`, `server_path`,
 `overwrite_backup_folder`, `world_names`, `ignored_files`, `minimum_permission_level`.
+
+If the file cannot be read or parsed when the server starts, the server does not start: fix or delete it (a missing
+file is created with defaults).
 
 Differences:
 - `backup_format`: only `plain` or `zip` (`compress_level` 0-9 for zip). No `tar*`.

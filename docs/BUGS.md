@@ -77,3 +77,53 @@ cancels the pending restore and tells the players to run `/qb back` again. A fai
 pending restore.
 
 **Regression test.** `python3 tests/e2e.py reload` (pending restore, reload during the countdown, failed reload).
+
+## `/stop` during the restore countdown can still restore or hang the process
+
+- Severity: high
+- Affected versions: 1.0.0, 1.0.1
+- Status: fixed on main, not released yet.
+
+**Impact.** When shutdown lasted longer than what was left of the countdown, the restore started anyway. In `restart`
+mode the process never exited (the world was not touched); in `inplace` mode the server restored and started again,
+ignoring the `/stop`.
+
+**Cause.** Nothing stopped the countdown at shutdown, and `server.execute()` runs inline once the server is stopped,
+so `tick()` kept running on the timer thread.
+
+**Workaround.** `/qb abort` before `/stop`.
+
+**Fix.** `tick()` cancels the countdown when the server is no longer running.
+
+**Regression test.** `python3 tests/e2e.py stop` (holds the server thread in `shutdown()` with `jdb`).
+
+## A file that changes during a plain backup makes it impossible to restore
+
+- Severity: medium
+- Affected versions: 1.0.0, 1.0.1
+- Status: fixed on main, not released yet.
+
+**Impact.** A `plain` backup was reported as created, but restoring it failed with `backup size mismatch`.
+
+**Cause.** The recorded size was that of the source file before copying it, not that of the copy.
+
+**Workaround.** `zip` format. Backups already made with a wrong size stay refused.
+
+**Fix.** The size of each copy is recorded.
+
+**Regression test.** `BackupManagerTest.fileGrowingDuringPlainBackupCanStillBeRestored`.
+
+## A broken config file silently starts the server with default settings
+
+- Severity: medium
+- Affected versions: 1.0.0, 1.0.1
+- Status: fixed on main, not released yet.
+
+**Impact.** Only a log line showed it: scheduled backups off, default permissions, and default `backup_path` (also used
+to roll back an interrupted restore).
+
+**Cause.** `onInitialize` caught the load error and continued with defaults.
+
+**Fix.** The server does not start until the file is fixed or deleted. `/qb reload` keeps the old config, as before.
+
+**Regression test.** `python3 tests/e2e.py config`.

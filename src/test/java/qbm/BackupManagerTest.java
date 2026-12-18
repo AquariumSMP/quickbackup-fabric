@@ -131,6 +131,28 @@ class BackupManagerTest {
     }
 
     @Test
+    void fileGrowingDuringPlainBackupCanStillBeRestored() throws IOException {
+        // isIgnored runs after the source file is stat'ed and before it is copied: grow the file right there.
+        BackupManager m = new BackupManager(cfg("plain"), dir) {
+            @Override
+            boolean isIgnored(String name) {
+                if (name.equals("data.txt")) {
+                    try {
+                        Files.writeString(dir.resolve("world/data.txt"), "+more", java.nio.file.StandardOpenOption.APPEND);
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }
+                return super.isIgnored(name);
+            }
+        };
+        backup(m, "A");
+        Path staged = m.stage(1);
+        assertTrue(Files.readString(staged.resolve("world/data.txt")).startsWith("A+more"));
+        BackupManager.deleteRecursively(staged);
+    }
+
+    @Test
     void crashRollbackRestoresOldWorld() throws IOException {
         BackupManager m = mgr(cfg("plain"));
         write("qb_multi/overwrite/world/data.txt", "old".getBytes(StandardCharsets.UTF_8));

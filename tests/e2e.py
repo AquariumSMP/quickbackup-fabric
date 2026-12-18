@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Server regression tests: launches the dev server in a temp directory and drives it through stdin.
 
-Usage: python3 tests/e2e.py [scenario ...]   (no arguments: all). Needs Python 3, JDK 17 and a POSIX system.
+Usage: python3 tests/e2e.py [scenario ...]   (no arguments: all). Needs Python 3, JDK 17 (with jdb) and a POSIX system.
 Never touches run/: every server runs with a fresh temp directory as its working directory.
 """
 import contextlib
@@ -409,6 +409,71 @@ def shutdown(cmd):
         env.close()
 
 
+def stop_countdown(cmd, mode):
+    """`stop` during the countdown, with a shutdown longer than the countdown: nothing must be restored."""
+    port = free_port()
+    debug = f"-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:{port}"
+    env = Env([cmd[0], debug] + cmd[1:], {"restore_mode": mode, "max_slots": 3})
+    jdb = None
+    try:
+        s = env.start()
+        cmd_ok(s, "qb make x", r"Backup created")
+        # jdb holds only the server thread inside shutdown(), like a slow world save would.
+        jdb = Server(["jdb", "-attach", f"127.0.0.1:{port}"], env.dir)
+        jdb.send("stop thread in net.minecraft.server.MinecraftServer.shutdown")
+        jdb.wait(r"Set breakpoint", 0, T_CMD)
+        cmd_ok(s, "qb back 1", r"You are about to restore slot 1")
+        m = s.mark()
+        s.send("qb confirm")
+        s.wait(r"Restoring slot 1 in", m, T_CMD)
+        s.send("stop")
+        jdb.wait(r"Breakpoint hit", 0, T_CMD)
+        time.sleep(14)
+        jdb.send("cont")
+        jdb.send("exit")
+        s.wait_exit(0, 60)
+        if s.find(r"Restore of slot 1 cancelled: the server is stopping", m) is None:
+            raise Fail("the countdown was not cancelled during shutdown")
+        if s.find(r"to restore slot|Restore of slot \d+ (complete|failed|aborted)", m) is not None:
+            raise Fail("a restore ran after `stop`")
+        if s.find(r"Done \(", m) is not None:
+            raise Fail("the server started again after `stop`")
+        if (env.dir / "qb_multi" / "overwrite").exists():
+            raise Fail("the world was swapped")
+        print(f"  stop/{mode}: ok", flush=True)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        if jdb:
+            jdb.kill()
+        env.close()
+
+
+def bad_config(cmd):
+    """A config that cannot be parsed must stop the boot, not run with default settings."""
+    env = Env(cmd, {})
+    conf = env.dir / "config" / "QuickBackupM.json"
+    try:
+        conf.write_text("{ not json")
+        s = Server(env.cmd, env.dir)
+        env.servers.append(s)
+        s.wait(r"Could not load config/QuickBackupM.json", 0, T_START, forbid=r"Done \(|using defaults")
+        try:
+            s.proc.wait(T_EXIT)
+        except subprocess.TimeoutExpired:
+            raise Fail("server did not exit")
+        if (env.dir / "world" / "level.dat").exists():
+            raise Fail("a world was generated")
+        if conf.read_text() != "{ not json":
+            raise Fail("the broken config was overwritten")
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
 def reload_case(cmd, case):
     """/qb reload must not leave a pending restore or a countdown pointing at another backup folder."""
     env = Env(cmd, {"restore_mode": "inplace", "max_slots": 3, "backup_path": "./qb_one"})
@@ -480,6 +545,10 @@ SCENARIOS = {
     "reload-pending": lambda c: reload_case(c, "pending"),
     "reload-countdown": lambda c: reload_case(c, "countdown"),
     "reload-failed": lambda c: reload_case(c, "failed"),
+    "stop": lambda c: [stop_countdown(c, m) for m in ("restart", "inplace")],
+    "stop-restart": lambda c: stop_countdown(c, "restart"),
+    "stop-inplace": lambda c: stop_countdown(c, "inplace"),
+    "config": lambda c: bad_config(c),
 }
 
 
