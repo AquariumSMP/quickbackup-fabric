@@ -82,7 +82,7 @@ pending restore.
 
 - Severity: high
 - Affected versions: 1.0.0, 1.0.1
-- Status: fixed on main, not released yet.
+- Status: fixed in 1.0.2.
 
 **Impact.** When shutdown lasted longer than what was left of the countdown, the restore started anyway. In `restart`
 mode the process never exited (the world was not touched); in `inplace` mode the server restored and started again,
@@ -101,7 +101,7 @@ so `tick()` kept running on the timer thread.
 
 - Severity: medium
 - Affected versions: 1.0.0, 1.0.1
-- Status: fixed on main, not released yet.
+- Status: fixed in 1.0.2.
 
 **Impact.** A `plain` backup was reported as created, but restoring it failed with `backup size mismatch`.
 
@@ -117,7 +117,7 @@ so `tick()` kept running on the timer thread.
 
 - Severity: medium
 - Affected versions: 1.0.0, 1.0.1
-- Status: fixed on main, not released yet.
+- Status: fixed in 1.0.2.
 
 **Impact.** Only a log line showed it: scheduled backups off, default permissions, and default `backup_path` (also used
 to roll back an interrupted restore).
