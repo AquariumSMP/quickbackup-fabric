@@ -8,7 +8,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.file.Path;
 
 public class QuickBackupMod implements ModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("QuickBackup");
@@ -45,11 +44,8 @@ public class QuickBackupMod implements ModInitializer {
         try {
             reload();
         } catch (IOException | RuntimeException e) {
-            LOGGER.error("Could not read the config, using defaults", e);
-            Config cfg = new Config();
-            cfg.validate();
-            config = cfg;
-            manager = new BackupManager(cfg, FabricLoader.getInstance().getGameDir());
+            // Defaults would silently drop the schedule, backup_path (crash recovery needs it) and permissions.
+            throw new IllegalStateException("Could not load config/QuickBackupM.json: fix or delete it", e);
         }
 
         // Before the world loads (we run from Main.main): clean up and roll back after a killed restore.
