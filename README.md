@@ -12,7 +12,7 @@ Requires JDK 17.
 ./gradlew build
 ```
 
-The jar ends up in `build/libs/quickbackup-fabric-1.0.1.jar`. Drop it in `mods/` together with Fabric API.
+The jar ends up in `build/libs/quickbackup-fabric-1.0.2.jar`. Drop it in `mods/` together with Fabric API.
 
 > Use `./gradlew` (Gradle 8.5), not a newer system `gradle`: Loom 1.3 may not work with it.
 
