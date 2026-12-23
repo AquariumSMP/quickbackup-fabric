@@ -400,8 +400,10 @@ public class BackupManager {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (!isIgnored(file.getFileName().toString())) {
-                    Files.copy(file, dst.resolve(src.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING);
-                    total[0] += attrs.size();
+                    Path to = dst.resolve(src.relativize(file).toString());
+                    Files.copy(file, to, StandardCopyOption.REPLACE_EXISTING);
+                    // Size of the copy, not attrs.size(): the source may change meanwhile and stage() recounts copies.
+                    total[0] += Files.size(to);
                 }
                 return FileVisitResult.CONTINUE;
             }

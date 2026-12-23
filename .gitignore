@@ -2,7 +2,7 @@
 .gradle/
 build/
 # Dev server game dir (worlds, backups, logs, eula)
-run/
+run*/
 # IDEs
 .idea/
 *.iml

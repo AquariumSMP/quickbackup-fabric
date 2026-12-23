@@ -18,6 +18,24 @@ dependencies {
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// Writes the dev-server launch command (one argument per line) for tests/e2e.py, which runs it in a temp dir.
+tasks.register('e2eCommand') {
+    dependsOn 'classes', 'configureLaunch'
+    doLast {
+        def t = tasks.named('runServer').get()
+        // Not t.commandLine: it lacks the classpath (Loom passes it through a temporary @argfile).
+        def cmd = ['java'] + t.jvmArgs.findAll { !it.startsWith('@') } +
+                ['-cp', t.classpath.asPath, t.mainClass.get()] + t.args
+        layout.buildDirectory.file('e2e-command.txt').get().asFile.text = cmd.join('\n')
+    }
 }
 
 processResources {

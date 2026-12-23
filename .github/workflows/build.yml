@@ -1,0 +1,27 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build
+        run: ./gradlew build --no-daemon
+      - name: Server regression tests
+        timeout-minutes: 20
+        run: python3 tests/e2e.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: worldkeep
+          path: build/libs/*.jar
