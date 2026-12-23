@@ -10,7 +10,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 
 public class QuickBackupMod implements ModInitializer {
-    public static final Logger LOGGER = LoggerFactory.getLogger("QuickBackup");
+    public static final Logger LOGGER = LoggerFactory.getLogger("Worldkeep");
 
     private static volatile Config config;
     private static volatile BackupManager manager;

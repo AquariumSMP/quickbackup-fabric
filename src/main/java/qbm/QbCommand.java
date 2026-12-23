@@ -64,12 +64,12 @@ public final class QbCommand {
     private static final int COUNTDOWN_SECONDS = 10;
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "QuickBackup-IO");
+        Thread t = new Thread(r, "Worldkeep-IO");
         t.setDaemon(true);
         return t;
     });
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "QuickBackup-Timer");
+        Thread t = new Thread(r, "Worldkeep-Timer");
         t.setDaemon(true);
         return t;
     });
@@ -158,7 +158,7 @@ public final class QbCommand {
     // -------------------------------------------------------------- messages
 
     static MutableText prefix() {
-        return Text.literal("[QB] ").formatted(Formatting.GOLD);
+        return Text.literal("[Worldkeep] ").formatted(Formatting.GOLD);
     }
 
     static MutableText info(String s) {
@@ -226,7 +226,7 @@ public final class QbCommand {
                 "/qb upload [slot]      - upload slot to Cloudflare R2",
                 "/qb reload             - reload the configuration",
         };
-        src.sendFeedback(() -> prefix().append(Text.literal("QuickBackup").formatted(Formatting.AQUA)), false);
+        src.sendFeedback(() -> prefix().append(Text.literal("Backups").formatted(Formatting.AQUA)), false);
         for (String l : lines) {
             src.sendFeedback(() -> Text.literal(l).formatted(Formatting.GRAY), false);
         }
@@ -520,7 +520,7 @@ public final class QbCommand {
             broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; an external restarter must start it again..."));
             // Non-daemon thread, started BEFORE stop so staging overlaps the shutdown and the JVM stays alive
             // until the swap is done (the external restarter sees a clean exit afterwards).
-            Thread t = new Thread(() -> runRestore(job, serverThread), "QuickBackup-Restore");
+            Thread t = new Thread(() -> runRestore(job, serverThread), "Worldkeep-Restore");
             t.setDaemon(false);
             t.start();
             server.stop(false);

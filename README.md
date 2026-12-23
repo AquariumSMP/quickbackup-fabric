@@ -1,8 +1,9 @@
-# QuickBackup (Fabric 1.20.1)
+# Worldkeep (Fabric 1.20.1)
 
-Port of [QuickBackupM](https://github.com/TISUnion/QuickBackupM) (an MCDReforged plugin) to a
-**server-only** Fabric 1.20.1 mod, with scheduled backups and upload to Cloudflare R2.
-GPL-3.0 licensed, like the original. The Minecraft 1.19.4 version lives in the git branch `1.19.4`.
+Backups and region files for a Minecraft server: a **server-only** Fabric 1.20.1 mod with multi-slot backups (`/qb`),
+scheduled backups, upload to Cloudflare R2 and save/restore of single regions (`/rfm`). It is a port of the MCDReforged
+plugins [QuickBackupM](https://github.com/TISUnion/QuickBackupM) and
+[RegionFileManager](https://github.com/judamar/RegionFileManager). GPL-3.0 licensed, like QuickBackupM. The Minecraft 1.19.4 version lives in the git branch `1.19.4`.
 
 ## Build
 
@@ -12,7 +13,10 @@ Requires JDK 17.
 ./gradlew build
 ```
 
-The jar ends up in `build/libs/quickbackup-fabric-1.0.2.jar`. Drop it in `mods/` together with Fabric API.
+The jar ends up in `build/libs/worldkeep-1.0.2.jar`. Drop it in `mods/` together with Fabric API.
+
+**Upgrading from QuickBackup** (the name up to 1.0.2): delete the old `quickbackup-fabric-*.jar` from `mods/`; the game does
+not start with both. The commands, `config/QuickBackupM.json` and the backups in `qb_multi/` stay the same.
 
 > Use `./gradlew` (Gradle 8.5), not a newer system `gradle`: Loom 1.3 may not work with it.
 
@@ -146,7 +150,7 @@ and any state that other mods keep in memory (the JVM is not new). `server.prope
 Fabric lifecycle events fire again (`SERVER_STOPPED`, `SERVER_STARTING`, `SERVER_STARTED`, world load/unload), which
 other mods may not expect; only this mod and Fabric API were tested.
 
-Console input: only one thread ever reads stdin. `QuickBackup-Stdin` owns it and every server run reads a view of it;
+Console input: only one thread ever reads stdin. `Worldkeep-Stdin` owns it and every server run reads a view of it;
 the previous run's console reader gets EOF and exits. (Without this, readers left over from earlier restores competed
 for the same pipe: 1500 rapid lines with 8 readers lost 3% and mangled 2%; now 1500 of 1500 arrive intact, also after
 5 restores.)

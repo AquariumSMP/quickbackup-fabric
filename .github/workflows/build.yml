@@ -23,5 +23,5 @@ jobs:
         run: python3 tests/e2e.py
       - uses: actions/upload-artifact@v7
         with:
-          name: quickbackup-fabric
+          name: worldkeep
           path: build/libs/*.jar
