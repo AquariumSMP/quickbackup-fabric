@@ -96,7 +96,7 @@ Same flow as [Textile Backup](https://github.com/Szum123321/textile_backup). `/q
 (`/qb abort` cancels it); at the end the server stops and:
 
 1. While the server shuts down, the slot is extracted/copied into a temp folder `qb_restore_*` inside the server folder
-   and verified (recorded size vs actual size, zip central directory). If verification fails the error is logged and
+   and verified (size and a SHA-256 hash of every file and its path, recorded when the backup was made). If verification fails the error is logged and
    the world is **not touched**.
 2. Once the server has stopped (world saved, session lock released), the current world is moved to
    `qb_multi/overwrite/` and the staged one is moved into place. If anything fails the original world is moved
@@ -111,6 +111,9 @@ Notes:
 - `qb_multi/overwrite/` always holds the world that was replaced by the *last* restore (it is replaced at the start
   of every restore).
 - `backup_path` must be on the same filesystem as the world (the swap is done with renames).
+- Backups made before 1.2.0 have no hash: only their size is checked. To restore a damaged backup anyway, delete `"hash"`
+  from the `info.json` in its folder (and set `"size"` to 0 if the size is wrong too). `/rfm` regions are verified the same
+  way, but their size cannot be skipped.
 - Plain slots are verified by re-applying `ignored_files`; if that list changed since the backup was made the sizes
   differ and the restore is refused.
 
@@ -173,7 +176,9 @@ generate a new one).
 Same names as the original plugin: `slots` (with `delete_protection` in seconds), `backup_path`, `server_path`,
 `overwrite_backup_folder`, `world_names`, `ignored_files`, `minimum_permission_level`.
 
-If the file is empty or cannot be parsed when the server starts, the server does not start: fix or delete it (a missing
+If the file cannot be parsed when the server starts, the server does not start: fix or delete it. If it is empty (a power
+cut can do that), the server starts with the default settings and says so twice in the console: scheduled backups are off
+until you set them again. `/qb reload` refuses both and keeps the current settings (a missing
 file is created with defaults).
 
 Differences:
