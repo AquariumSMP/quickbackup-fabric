@@ -13,7 +13,7 @@ Requires JDK 17.
 ./gradlew build
 ```
 
-The jar ends up in `build/libs/worldkeep-1.1.1.jar`. Drop it in `mods/` together with Fabric API.
+The jar ends up in `build/libs/worldkeep-1.2.0.jar`. Drop it in `mods/` together with Fabric API.
 
 **Upgrading from QuickBackup** (the name up to 1.0.2): delete the old `quickbackup-fabric-*.jar` from `mods/`; the game does
 not start with both. The commands, `config/QuickBackupM.json` and the backups in `qb_multi/` stay the same.
