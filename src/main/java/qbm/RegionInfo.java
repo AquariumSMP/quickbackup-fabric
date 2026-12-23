@@ -12,6 +12,8 @@ public class RegionInfo {
     public int z = 0;
     /** Size in bytes, checked before restoring. */
     public long size = 0;
+    /** {@link TreeHash} of the files, checked before restoring. null = made before 1.2.0. */
+    public String hash = null;
     /** Who saved it. */
     public String creator = "";
     /** Only for a swap: the world folder and the region files it had before, to roll back after a crash. */

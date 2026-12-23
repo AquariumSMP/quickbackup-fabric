@@ -251,4 +251,5 @@ ones), restores and `/rfm` were refused with "Another operation is in progress".
 - If saving the world before a backup throws an unexpected exception (a mod), autosave is turned on again and backups
   are not blocked.
 - The config file is only written when something changes, not on every boot, and an empty one (typical after a power cut)
-  stops the boot like any other broken config, instead of silently using the defaults.
+  stops the boot like any other broken config, instead of silently using the defaults. (Since 1.2.0 an empty one starts
+  with the defaults again, but with a warning.)

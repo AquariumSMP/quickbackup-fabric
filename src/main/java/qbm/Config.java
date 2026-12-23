@@ -179,7 +179,7 @@ public class Config {
         String old = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : null;
         Config cfg = old == null ? new Config() : GSON.fromJson(old, Config.class);
         if (cfg == null) {
-            throw new IOException(file + " is empty"); // typical after a power cut; defaults would hide it
+            throw new IOException(file + " is empty"); // at boot, onInitialize handles this before
         }
         cfg.validate();
         if (file.getParent() != null) {
