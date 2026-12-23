@@ -16,6 +16,7 @@ import net.minecraft.scoreboard.ScoreboardObjective;
 import net.minecraft.scoreboard.Team;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.dedicated.MinecraftDedicatedServer;
 import net.minecraft.text.ClickEvent;
 import net.minecraft.text.HoverEvent;
 import net.minecraft.text.MutableText;
@@ -212,6 +213,10 @@ public final class QbCommand {
             server.getCommandManager().getDispatcher().execute(command, server.getCommandSource());
             return true;
         } catch (CommandSyntaxException e) {
+            return false;
+        } catch (RuntimeException e) {
+            // For example a mod that crashes while saving: report a failure, or save-off and busy would stay set.
+            QuickBackupMod.LOGGER.error("Command {} failed", command, e);
             return false;
         }
     }
@@ -630,6 +635,11 @@ public final class QbCommand {
         // view sees EOF (see ConsoleInput). ponytail: one idle daemon watchdog thread is left behind per restore.
         System.setIn(ConsoleInput.rotate());
         resetCarpetFixes();
+        // Vanilla stops these in exit(), which has not run: they would keep their ports, and the JVM alive after /stop.
+        if (server instanceof MinecraftDedicatedServer dedicated) {
+            if (dedicated.rconServer != null) dedicated.rconServer.stop();
+            if (dedicated.queryResponseHandler != null) dedicated.queryResponseHandler.stop();
+        }
         // The old players' connections are still listed: the first tick would save their pre-restore data over the
         // restored playerdata/, or hang ticking a still open one in the closed world.
         List<ClientConnection> connections = server.getNetworkIo().getConnections();

@@ -307,20 +307,16 @@ public class BackupManager {
     }
 
     /**
-     * Boot-time cleanup, to be called before the world loads. Deletes qb_restore_* dirs left by a killed run and, if a
+     * Boot-time cleanup, to be called before the world loads. Deletes temp files left by a killed run and, if a
      * restore was killed between the renames of swapIn, ROLLS IT BACK (moves the displaced world from overwrite/ back,
      * dropping the half-placed one). It never applies a restore: the user just runs /qb back again.
      * ponytail: a kill right after the last rename but before the marker is deleted also rolls back a finished
      * restore; harmless (the slot is still there), not worth a second marker state.
      */
     public synchronized void recoverFromCrash() throws IOException {
-        try (var dirs = Files.newDirectoryStream(serverDir, "qb_restore_*")) {
-            for (Path d : dirs) {
-                deleteRecursively(d);
-            }
-        } catch (java.nio.file.NoSuchFileException ignored) {
-            // no server dir yet
-        }
+        deleteMatching(serverDir, "qb_restore_*");
+        deleteMatching(backupDir, "upload_*.zip");
+        deleteMatching(backupDir, "tmp_new");
         Path marker = backupDir.resolve(SWAP_MARKER);
         if (!Files.exists(marker)) {
             return;
@@ -334,6 +330,16 @@ public class BackupManager {
             }
         }
         Files.delete(marker);
+    }
+
+    private static void deleteMatching(Path dir, String glob) throws IOException {
+        try (var found = Files.newDirectoryStream(dir, glob)) {
+            for (Path p : found) {
+                deleteRecursively(p);
+            }
+        } catch (java.nio.file.NoSuchFileException ignored) {
+            // the folder does not exist yet
+        }
     }
 
     /** true while a swapIn was interrupted and not yet rolled back (for the caller's log message). */
