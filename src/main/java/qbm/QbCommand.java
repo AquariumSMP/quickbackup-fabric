@@ -38,6 +38,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -47,6 +48,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 import static net.minecraft.server.command.CommandManager.argument;
@@ -76,23 +78,42 @@ public final class QbCommand {
     private static int pendingSlot = -1;
     private static long pendingExpiresAt = 0;
     private static ScheduledFuture<?> countdown = null;
-    private static int countdownSlot = -1;
+    /** The swap of the running countdown; kept until the server has stopped. */
+    private static Swap swap = null;
     private static int secondsLeft = 0;
     private static boolean stopping = false;
     private static ScheduledFuture<?> schedule = null;
-    // Last backup (the whole chain, including its callback), waited for by awaitBackup at SERVER_STOPPING.
-    private static CompletableFuture<SlotInfo> backup = null;
+    // Last backup or region save (the whole chain, including its callback), waited for by awaitBackup at SERVER_STOPPING.
+    private static CompletableFuture<?> backup = null;
     // Inplace restore: staging started when the countdown ended, consumed by onServerStopped.
     private static CompletableFuture<Path> inplaceStage = null;
-    private static BackupManager inplaceMgr = null;
-    private static int inplaceSlot = -1;
+
+    /**
+     * World files to replace once the server is down. Used by /qb confirm, /rfm restore and /rfm remove, which only
+     * differ in the wording and in these two steps.
+     */
+    record Swap(String doing, String verb, String noun, String what, String kept, Stage stage, Apply apply) {
+        /** Runs while the server is stopping: returns a temp dir (deleted afterwards), or null if none is needed. */
+        interface Stage {
+            Path run() throws IOException;
+        }
+
+        /** Runs once the server has fully stopped. Must leave the world as it was if it throws. */
+        interface Apply {
+            void run(Path staged) throws IOException;
+        }
+
+        String name() {
+            return noun + " of " + what;
+        }
+    }
 
     private QbCommand() {
     }
 
     // --------------------------------------------------------------- registration
 
-    private static Predicate<ServerCommandSource> perm(String key) {
+    static Predicate<ServerCommandSource> perm(String key) {
         return src -> src.hasPermissionLevel(QuickBackupMod.config().permission(key));
     }
 
@@ -136,23 +157,23 @@ public final class QbCommand {
 
     // -------------------------------------------------------------- messages
 
-    private static MutableText prefix() {
+    static MutableText prefix() {
         return Text.literal("[QB] ").formatted(Formatting.GOLD);
     }
 
-    private static MutableText info(String s) {
+    static MutableText info(String s) {
         return prefix().append(Text.literal(s).formatted(Formatting.YELLOW));
     }
 
-    private static Text ok(String s) {
+    static Text ok(String s) {
         return prefix().append(Text.literal(s).formatted(Formatting.GREEN));
     }
 
-    private static Text err(String s) {
+    static Text err(String s) {
         return prefix().append(Text.literal(s).formatted(Formatting.RED));
     }
 
-    private static void broadcast(MinecraftServer server, Text t) {
+    static void broadcast(MinecraftServer server, Text t) {
         server.getPlayerManager().broadcast(t, false);
     }
 
@@ -177,7 +198,7 @@ public final class QbCommand {
         return String.format(Locale.ROOT, "%.2f %s", v, units[i]);
     }
 
-    private static String formatTime(long epochSeconds) {
+    static String formatTime(long epochSeconds) {
         if (epochSeconds <= 0) return "unknown date";
         return DATE_FMT.format(Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()));
     }
@@ -231,7 +252,7 @@ public final class QbCommand {
         pendingSlot = -1;
     }
 
-    private static boolean idle() {
+    static boolean idle() {
         return !busy && countdown == null && !stopping;
     }
 
@@ -246,34 +267,12 @@ public final class QbCommand {
             return 0;
         }
         BackupManager mgr = QuickBackupMod.manager();
-        busy = true;
         broadcast(server, info("Creating backup..."));
-
-        // Same as the MCDR plugin: save-off + save-all flush, copy, save-on.
-        boolean disabledByUs = run(server, "save-off");
-        if (!run(server, "save-all flush")) {
-            if (disabledByUs) run(server, "save-on");
-            busy = false;
-            fail(src, "Could not save the world before the backup.");
-            return 0;
-        }
-
-        cancelPending(server, "a new backup was started"); // the rotation shifts slot numbers
-
         long start = System.currentTimeMillis();
-        backup = CompletableFuture.supplyAsync(() -> {
-            try {
-                return mgr.makeBackup(comment, creator);
-            } catch (IOException e) {
-                throw new CompletionException(e);
-            }
-        }, IO).whenComplete((result, error) -> server.execute(() -> {
-            if (disabledByUs) run(server, "save-on");
-            busy = false;
+        boolean started = copyWorld(server, src, () -> mgr.makeBackup(comment, creator), (result, error) -> {
             if (error != null) {
-                Throwable cause = (error instanceof CompletionException && error.getCause() != null) ? error.getCause() : error;
-                QuickBackupMod.LOGGER.error("Backup failed", cause);
-                broadcast(server, err("Backup failed: " + cause.getMessage()));
+                QuickBackupMod.LOGGER.error("Backup failed", error);
+                broadcast(server, err("Backup failed: " + error.getMessage()));
             } else {
                 double secs = (System.currentTimeMillis() - start) / 1000.0;
                 broadcast(server, ok(String.format(Locale.ROOT, "Backup created in slot 1 (%s, %.1f s)",
@@ -291,8 +290,38 @@ public final class QbCommand {
                     }
                 }
             }
-        }));
+        });
+        if (!started) return 0;
+        cancelPending(server, "a new backup was started"); // the rotation shifts slot numbers
         return 1;
+    }
+
+    /**
+     * Same as the MCDR plugins: save-off + save-all flush, copy (on IO), save-on. {@code done} runs on the server thread
+     * with the result or the error. Returns false, after telling src, if the world could not be saved.
+     */
+    static <T> boolean copyWorld(MinecraftServer server, @Nullable ServerCommandSource src, Callable<T> copy,
+                                 BiConsumer<T, Throwable> done) {
+        busy = true;
+        boolean disabledByUs = run(server, "save-off");
+        if (!run(server, "save-all flush")) {
+            if (disabledByUs) run(server, "save-on");
+            busy = false;
+            fail(src, "Could not save the world before the backup.");
+            return false;
+        }
+        backup = CompletableFuture.supplyAsync(() -> {
+            try {
+                return copy.call();
+            } catch (Exception e) {
+                throw new CompletionException(e);
+            }
+        }, IO).whenComplete((result, error) -> server.execute(() -> {
+            if (disabledByUs) run(server, "save-on");
+            busy = false;
+            done.accept(result, error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+        }));
+        return true;
     }
 
     /** src is null for the automatic upload after a backup. */
@@ -445,11 +474,17 @@ public final class QbCommand {
             return 0;
         }
 
-        MinecraftServer server = src.getServer();
-        countdownSlot = slot;
+        BackupManager mgr = QuickBackupMod.manager();
+        startCountdown(src.getServer(), new Swap("Restoring", "restore", "Restore", "slot " + slot,
+                "previous world in qb_multi/overwrite", () -> mgr.stage(slot), staged -> mgr.swapIn(staged, slot)));
+        return 1;
+    }
+
+    /** Counts down, stops the server and swaps the files. Call only when idle(). */
+    static void startCountdown(MinecraftServer server, Swap what) {
+        swap = what;
         secondsLeft = COUNTDOWN_SECONDS;
         countdown = TIMER.scheduleAtFixedRate(() -> server.execute(() -> tick(server)), 0, 1, TimeUnit.SECONDS);
-        return 1;
     }
 
     private static void tick(MinecraftServer server) {
@@ -460,23 +495,20 @@ public final class QbCommand {
         if (!server.isRunning() || server.isStopped()) {
             countdown.cancel(false);
             countdown = null;
-            QuickBackupMod.LOGGER.warn("Restore of slot {} cancelled: the server is stopping", countdownSlot);
+            QuickBackupMod.LOGGER.warn("{} cancelled: the server is stopping", swap.name());
             return;
         }
         if (secondsLeft <= 0) {
             stopping = true;
             countdown.cancel(false);
             cancelSchedule();
-            int slot = countdownSlot;
-            BackupManager mgr = QuickBackupMod.manager();
+            Swap job = swap;
             if (QuickBackupMod.config().inplace()) {
-                broadcast(server, info("Stopping the server to restore slot " + slot + "; it will come back by itself..."));
-                inplaceMgr = mgr;
-                inplaceSlot = slot;
+                broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; it will come back by itself..."));
                 // Staging overlaps the shutdown; onServerStopped (server thread) waits for it, swaps and restarts.
                 inplaceStage = CompletableFuture.supplyAsync(() -> {
                     try {
-                        return mgr.stage(slot);
+                        return job.stage().run();
                     } catch (IOException e) {
                         throw new CompletionException(e);
                     }
@@ -485,50 +517,55 @@ public final class QbCommand {
                 return;
             }
             Thread serverThread = Thread.currentThread();
-            broadcast(server, info("Stopping the server to restore slot " + slot + "; an external restarter must start it again..."));
+            broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; an external restarter must start it again..."));
             // Non-daemon thread, started BEFORE stop so staging overlaps the shutdown and the JVM stays alive
             // until the swap is done (the external restarter sees a clean exit afterwards).
-            Thread t = new Thread(() -> runRestore(mgr, slot, serverThread), "QuickBackup-Restore");
+            Thread t = new Thread(() -> runRestore(job, serverThread), "QuickBackup-Restore");
             t.setDaemon(false);
             t.start();
             server.stop(false);
             return;
         }
-        MutableText msg = info("Restoring slot " + countdownSlot + " in " + secondsLeft + " s... ");
+        MutableText msg = info(swap.doing() + " " + swap.what() + " in " + secondsLeft + " s... ");
         msg.append(Text.literal("[Abort]").setStyle(Style.EMPTY.withColor(Formatting.RED)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/qb abort"))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Cancel the restore")))));
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Text.literal("Cancel it")))));
         QuickBackupMod.LOGGER.debug("countdown json: {}", Text.Serializer.toJson(msg));
         broadcast(server, msg);
         secondsLeft--;
     }
 
     /** Runs off the server thread: stage while the server shuts down, swap once its thread is dead. */
-    private static void runRestore(BackupManager mgr, int slot, Thread serverThread) {
+    private static void runRestore(Swap job, Thread serverThread) {
         Path staged;
         try {
-            staged = mgr.stage(slot);
+            staged = job.stage().run();
         } catch (IOException | RuntimeException e) {
-            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " aborted: staging/verification failed, world untouched", e);
+            QuickBackupMod.LOGGER.error(job.name() + " aborted: staging/verification failed, world untouched", e);
             return;
         }
         try {
             serverThread.join(); // world saved and session lock released after this
-            mgr.swapIn(staged, slot);
-            QuickBackupMod.LOGGER.info("Restore of slot {} complete; previous world in qb_multi/overwrite", slot);
+            job.apply().run(staged);
+            QuickBackupMod.LOGGER.info("{} complete; {}", job.name(), job.kept());
         } catch (InterruptedException | IOException | RuntimeException e) {
-            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " failed (original world kept or rolled back)", e);
+            QuickBackupMod.LOGGER.error(job.name() + " failed (original world kept or rolled back)", e);
         } finally {
-            try {
-                BackupManager.deleteRecursively(staged);
-            } catch (IOException e) {
-                QuickBackupMod.LOGGER.warn("Could not delete {}: {}", staged, e.getMessage());
-            }
+            deleteStaged(staged);
+        }
+    }
+
+    private static void deleteStaged(@Nullable Path staged) {
+        if (staged == null) return;
+        try {
+            BackupManager.deleteRecursively(staged);
+        } catch (IOException e) {
+            QuickBackupMod.LOGGER.warn("Could not delete {}: {}", staged, e.getMessage());
         }
     }
 
     /**
-     * SERVER_STOPPED handler (server thread, nested inside shutdown()). For an inplace restore: wait for the staging,
+     * SERVER_STOPPED handler (server thread, nested inside shutdown()). For an inplace swap: wait for the staging,
      * swap the world in (or keep the old one if anything failed), then start this same MinecraftServer again.
      */
     static void onServerStopped(MinecraftServer server) {
@@ -537,31 +574,25 @@ public final class QbCommand {
             return;
         }
         inplaceStage = null;
-        BackupManager mgr = inplaceMgr;
-        int slot = inplaceSlot;
+        Swap job = swap;
         Path staged = null;
         try {
             staged = stage.join();
-            mgr.swapIn(staged, slot);
-            QuickBackupMod.LOGGER.info("Restore of slot {} complete; previous world in qb_multi/overwrite", slot);
+            job.apply().run(staged);
+            QuickBackupMod.LOGGER.info("{} complete; {}", job.name(), job.kept());
         } catch (IOException | RuntimeException e) {
-            QuickBackupMod.LOGGER.error("Restore of slot " + slot + " failed (original world kept or rolled back)", e);
+            QuickBackupMod.LOGGER.error(job.name() + " failed (original world kept or rolled back)", e);
         } finally {
-            if (staged != null) {
-                try {
-                    BackupManager.deleteRecursively(staged);
-                } catch (IOException e) {
-                    QuickBackupMod.LOGGER.warn("Could not delete {}: {}", staged, e.getMessage());
-                }
-            }
+            deleteStaged(staged);
         }
         busy = false;
         stopping = false;
         countdown = null;
         pendingSlot = -1;
-        if (!mgr.worldPresent()) {
-            // Never start on an empty dir: vanilla would generate a fresh world there.
-            QuickBackupMod.LOGGER.error("No world found after the restore; NOT restarting. The old world should be in qb_multi/overwrite");
+        if (!Files.isDirectory(server.session.getDirectory(WorldSavePath.ROOT)) || QuickBackupMod.regions().swapInterrupted()) {
+            // Never start without the world or a region: vanilla would generate new terrain there.
+            QuickBackupMod.LOGGER.error("The world is missing or incomplete after the restore; NOT restarting. "
+                    + "The old files should be in qb_multi/overwrite or qb_multi/regions/_swap");
             return;
         }
         try {
@@ -618,7 +649,7 @@ public final class QbCommand {
         server.runServer();
     }
 
-    private static int abort(ServerCommandSource src) {
+    static int abort(ServerCommandSource src) {
         MinecraftServer server = src.getServer();
         if (stopping) {
             src.sendError(Text.literal("Too late: the server is already stopping."));
@@ -627,7 +658,7 @@ public final class QbCommand {
         if (countdown != null) {
             countdown.cancel(false);
             countdown = null;
-            broadcast(server, ok("Restore cancelled."));
+            broadcast(server, ok(swap.noun() + " cancelled."));
             return 1;
         }
         if (pendingSlot >= 0) {
