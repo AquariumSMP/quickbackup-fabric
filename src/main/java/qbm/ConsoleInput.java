@@ -34,7 +34,7 @@ final class ConsoleInput {
         if (eof) {
             current.q.add(EOF);
         } else if (pump == null) {
-            pump = new Thread(ConsoleInput::pump, "QuickBackup-Stdin");
+            pump = new Thread(ConsoleInput::pump, "Worldkeep-Stdin");
             pump.setDaemon(true);
             pump.start();
         }
