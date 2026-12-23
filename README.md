@@ -39,7 +39,7 @@ Players type `/qb ...`; the server console types `qb ...`. Slots go from 1 to `m
 | `/qb rename <slot> <comment>` | 2 | Both are required; the comment can contain spaces. `/qb rename 2 stable base` |
 | `/qb list` | 0 | Lists slots up to `max_slots` with date, size, format and comment, and mentions hidden slots. Clicking a row suggests `/qb back N`. |
 | `/qb upload [slot]` | 2 | Slot defaults to 1. Needs R2 (see below); overwrites the same object key each time. `/qb upload 2` |
-| `/qb reload` | 3 | No arguments. Reloads and rewrites `config/QuickBackupM.json`, then restarts the schedule timer if scheduling is enabled; otherwise it stays off. Cancels a pending restore. Refused during a backup, upload, countdown or stop (use `/qb abort` first); a config that fails to load keeps the old config and the pending restore. |
+| `/qb reload` | 3 | No arguments. Reloads `config/QuickBackupM.json` (adding missing keys), then restarts the schedule timer if scheduling is enabled; otherwise it stays off. Cancels a pending restore. Refused during a backup, upload, countdown or stop (use `/qb abort` first); a config that fails to load keeps the old config and the pending restore. |
 
 Stopping the server during a backup waits for the copy to finish before the world is saved. This can delay
 shutdown, so the supervisor's stop timeout (for example systemd `TimeoutStopSec`) must cover the remaining copy **and**
@@ -133,7 +133,7 @@ port bind, world load). Players are kicked when the server stops and can reconne
 needs an access widener (`qbm.accesswidener`) for a few `MinecraftServer` members. Things that are replaced before
 the restart because the first run closed or consumed them: the level session (lock), the player-data handler,
 `level.dat` (re-read from the restored world), the scoreboard/teams and boss bars (cleared, then loaded from the
-restored files), the old players' connections (closed and dropped, so their data is not saved over the restored one),
+restored files), the old players' connections (closed and dropped, so their data is not saved over the restored one), RCON and query,
 the network IO flag and the console input (the old console reader is retired, see below).
 
 What is restored (measured on a dev server, 5 restores in a row, alternating two slots, plus one failed restore):
@@ -173,7 +173,7 @@ generate a new one).
 Same names as the original plugin: `slots` (with `delete_protection` in seconds), `backup_path`, `server_path`,
 `overwrite_backup_folder`, `world_names`, `ignored_files`, `minimum_permission_level`.
 
-If the file cannot be read or parsed when the server starts, the server does not start: fix or delete it (a missing
+If the file is empty or cannot be parsed when the server starts, the server does not start: fix or delete it (a missing
 file is created with defaults).
 
 Differences:
@@ -215,7 +215,7 @@ Create an R2 API token with write access to the bucket, following the
 [BTR2 tutorial](https://github.com/judamar/BTR2/blob/main/tutorials/key_tuto.md) (same settings as that plugin). **The secret is
 stored in plain text in the config file** (like BTR2 does), so keep that file private; it is never logged.
 The upload is a single S3 `PUT` signed with AWS Signature V4 (JDK only, no AWS SDK), so R2's 5 GiB single-object
-limit applies.
+limit applies. An upload that takes longer than 10 minutes plus 1 s per 100 KB is given up.
 
 ## If Loom/Yarn does not compile
 

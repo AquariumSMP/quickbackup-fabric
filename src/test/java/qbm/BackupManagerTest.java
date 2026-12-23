@@ -169,4 +169,22 @@ class BackupManagerTest {
         assertEquals("old", read("world/data.txt"));
         assertEquals(1, Arrays.stream(dir.resolve("world").toFile().list()).count());
     }
+
+    @Test
+    void bootDeletesTempFilesButNoBackup() throws IOException {
+        BackupManager m = mgr(cfg("plain"));
+        backup(m, "A");
+        write("qb_restore_1/world/data.txt", new byte[1]);
+        write("qb_multi/upload_1.zip", new byte[1]);
+        write("qb_multi/tmp_new/world/data.txt", new byte[1]);
+        write("qb_multi/mine.zip", new byte[1]);
+
+        m.recoverFromCrash();
+
+        assertFalse(Files.exists(dir.resolve("qb_restore_1")));
+        try (var left = Files.list(dir.resolve("qb_multi"))) {
+            assertEquals(java.util.List.of("mine.zip", "slot1"), left.map(p -> p.getFileName().toString()).sorted().toList());
+        }
+        assertEquals("A", read("world/data.txt"));
+    }
 }

@@ -11,9 +11,11 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -31,6 +33,11 @@ final class R2Uploader {
     private static final String UNSIGNED = "UNSIGNED-PAYLOAD";
     private static final DateTimeFormatter AMZ_DATE = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'");
 
+    /** An upload slower than this is given up: without a limit, a dead connection would block every later backup. */
+    private static final long MIN_BYTES_PER_SECOND = 100_000;
+
+    /** Time limit on top of what the size allows. Package-private for the tests. */
+    Duration timeout = Duration.ofMinutes(10);
     private final String endpoint;
     private final String accessKey;
     private final String secretKey;
@@ -64,9 +71,11 @@ final class R2Uploader {
                 .header("x-amz-content-sha256", UNSIGNED)
                 .header("x-amz-date", amzDate)
                 .header("Authorization", auth)
+                .timeout(timeout.plusSeconds(Files.size(file) / MIN_BYTES_PER_SECOND))
                 .PUT(BodyPublishers.ofFile(file))
                 .build();
-        HttpResponse<String> res = HttpClient.newHttpClient().send(req, BodyHandlers.ofString());
+        HttpResponse<String> res = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build()
+                .send(req, BodyHandlers.ofString());
         if (res.statusCode() / 100 != 2) {
             String body = res.body();
             throw new IOException("R2 PUT failed: HTTP " + res.statusCode() + " "

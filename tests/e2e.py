@@ -139,11 +139,12 @@ class Env:
         (self.dir / "eula.txt").write_text("eula=true\n")
         (self.dir / "config").mkdir()
         (self.dir / "config" / "QuickBackupM.json").write_text(json.dumps(config))
-        self.port = free_port()
+        self.port, self.rcon_port = free_port(), free_port()
         (self.dir / "server.properties").write_text("\n".join([
             "server-ip=127.0.0.1", f"server-port={self.port}", "online-mode=false",
             "level-type=minecraft\\:flat", "generate-structures=false", "allow-nether=false",
-            "view-distance=3", "simulation-distance=3", "enable-rcon=false", "enable-query=false",
+            "view-distance=3", "simulation-distance=3", "enable-rcon=true",
+            f"rcon.port={self.rcon_port}", "rcon.password=e2e", "enable-query=true", f"query.port={self.port}",
             "spawn-protection=0", "network-compression-threshold=-1", ""]))
 
     def start(self):
@@ -213,6 +214,24 @@ def join(env, name):
             while f.read1(65536):
                 pass
     threading.Thread(target=drain, daemon=True).start()
+
+
+def rcon(env, command):
+    """Runs a command over RCON and returns its output."""
+    def ask(kind, text):
+        body = (1).to_bytes(4, "little") + kind.to_bytes(4, "little") + text.encode() + b"\0\0"
+        sk.sendall(len(body).to_bytes(4, "little") + body)
+        reply = f.read(int.from_bytes(f.read(4), "little"))
+        if reply[:4] != body[:4]:
+            raise Fail("RCON refused the password")
+        return reply[8:-2].decode()
+
+    try:
+        with socket.create_connection(("127.0.0.1", env.rcon_port), 10) as sk, sk.makefile("rb") as f:
+            ask(3, "e2e")
+            return ask(2, command)
+    except OSError as e:
+        raise Fail(f"RCON does not answer: {e}")
 
 
 def player_files(world):
@@ -325,6 +344,10 @@ def restore(cmd, mode):
         join(env, "E2E0")
         s.wait(r"E2E0 joined the game", m)
         cmd_ok(s, "qb make second", r"Backup created")  # busy/stopping state was reset
+        if s.find(r"Unable to initialise (RCON|query)", 0) is not None:
+            raise Fail("RCON or query could not start again: the previous one still has the port")
+        if "restoretest" not in rcon(env, "qb list"):
+            raise Fail("RCON does not run commands after the restore")
         s.send("stop")
         s.wait_exit(0)
     except BaseException:

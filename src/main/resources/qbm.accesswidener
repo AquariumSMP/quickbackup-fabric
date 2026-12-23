@@ -11,3 +11,5 @@ accessible field net/minecraft/server/MinecraftServer saveHandler Lnet/minecraft
 mutable field net/minecraft/server/MinecraftServer saveHandler Lnet/minecraft/world/WorldSaveHandler;
 accessible field net/minecraft/server/MinecraftServer saveProperties Lnet/minecraft/world/SaveProperties;
 mutable field net/minecraft/server/MinecraftServer saveProperties Lnet/minecraft/world/SaveProperties;
+accessible field net/minecraft/server/dedicated/MinecraftDedicatedServer rconServer Lnet/minecraft/server/rcon/RconListener;
+accessible field net/minecraft/server/dedicated/MinecraftDedicatedServer queryResponseHandler Lnet/minecraft/server/rcon/QueryResponseHandler;
