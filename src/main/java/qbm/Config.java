@@ -109,6 +109,7 @@ public class Config {
         m.put("abort", 2);
         m.put("upload", 2);
         m.put("reload", 3);
+        m.put("rfm", 3); // all the /rfm subcommands
         return m;
     }
 

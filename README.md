@@ -17,7 +17,7 @@ The jar ends up in `build/libs/quickbackup-fabric-1.0.2.jar`. Drop it in `mods/`
 > Use `./gradlew` (Gradle 8.5), not a newer system `gradle`: Loom 1.3 may not work with it.
 
 Tests: `./gradlew build` also runs the unit tests (JUnit). `python3 tests/e2e.py [scenario ...]` starts the dev server
-in a temporary directory and checks the schedule and both restore modes end to end (needs Python 3, JDK 17 with `jdb` and a POSIX
+in a temporary directory and checks the schedule, `/rfm` and both restore modes end to end (needs Python 3, JDK 17 with `jdb` and a POSIX
 system; it never touches `run/`). CI runs both.
 
 ## Commands
@@ -58,6 +58,33 @@ Notes:
 - `make`, `back`, `confirm`, `del`, `rename` and `upload` are refused while another operation (backup, upload,
   countdown, stop) is running. `reload` is refused in the same situations.
   `list` always works. `abort` can cancel a pending restore even during a backup or upload.
+
+### Region files (`/rfm`)
+
+Port of the MCDReforged plugin [RegionFileManager](https://github.com/judamar/RegionFileManager): save, restore or remove a
+single region (512x512 blocks) without touching the rest of the world. All of it needs level 3 (permission key `rfm`).
+
+| Command | Details and example |
+|---|---|
+| `/rfm save <x> <z> <dim> <name>` | Saves the region to `qb_multi/regions/<name>/`. Names use letters, digits, `-` and `_`, and are never overwritten. `/rfm save 0 -1 0 spawn` |
+| `/rfm restore <name>` | 10 s countdown, then stops the server and puts the saved region back where it came from. |
+| `/rfm remove <x> <z> <dim>` | 10 s countdown, then stops the server and takes the region out of the world, so it generates again. |
+| `/rfm list` | Lists the saved regions. Clicking a row suggests `/rfm restore <name>`. |
+| `/rfm del <name>` | **Deletes a saved region immediately, without confirmation.** |
+| `/rfm abort` | Cancels the countdown (same as `/qb abort`). |
+
+`x` and `z` are region coordinates: the block coordinate divided by 512, rounded down (F3 shows them as `r.x.z.mca`).
+`dim` is `-1` for the Nether, `0` for the Overworld and `1` for the End.
+
+- The server stops and comes back (or exits) according to `restore_mode`, as with `/qb`.
+- A region is its blocks (`region/`), its mobs and other entities (`entities/`), its villager and portal data (`poi/`) and
+  the separate files of oversized chunks. They are always moved together.
+- The files that a restore or removal takes out are kept as the saved region `_replaced`, until the next one:
+  `/rfm restore _replaced` undoes it.
+- Player data is not part of a region: items that players took out of it before a restore are duplicated.
+- If the process is killed halfway, the next boot puts the previous files back before the world loads. If it cannot,
+  the server does not start and the log says where the files are.
+- Regions saved by the original plugin (`regions_folder/`) are not imported.
 
 ## How a restore works
 
@@ -139,7 +166,7 @@ file is created with defaults).
 
 Differences:
 - `backup_format`: only `plain` or `zip` (`compress_level` 0-9 for zip). No `tar*`.
-- `minimum_permission_level` uses vanilla permission levels (0-4), not MCDR's. New key `upload` (default 2).
+- `minimum_permission_level` uses vanilla permission levels (0-4), not MCDR's. New keys `upload` (default 2) and `rfm` (default 3).
 - No `enable_copy_file_range` or `concurrent_copy_workers`.
 - `world_names`: on 1.20.1 the Nether and End live inside `world/`, so `["world"]` is enough
   (adjust if your `level-name` differs).

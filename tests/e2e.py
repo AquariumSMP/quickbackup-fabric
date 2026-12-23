@@ -329,6 +329,84 @@ def restore(cmd, mode):
         env.close()
 
 
+def region(cmd, mode):
+    """/rfm: only the chosen region goes back, blocks and entities together; a removed one generates again."""
+    env = Env(cmd, {"restore_mode": mode, "max_slots": 3})
+
+    def swap(s, command, name):
+        m = s.mark()
+        s.send(command)
+        done = s.wait(name + " complete", m, T_EXIT, forbid=r"(failed|aborted)|No saved region")
+        if mode == "restart":
+            s.wait_exit(0)
+            return env.start()
+        s.wait(r"Done \(", done, T_START)
+        return s
+
+    def expect(s, block, neighbour, keep, new):
+        # Entities load after the chunk: wait for the ones that must exist, then count the ones that must not.
+        check_eventually(s, f"execute if block 0 100 0 {block} run say E2E_BLOCK", "E2E_BLOCK")
+        check_eventually(s, f"execute if block 520 100 0 {neighbour} run say E2E_NEIGHBOUR", "E2E_NEIGHBOUR")
+        check_eventually(s, "execute if entity @e[tag=far] run say E2E_FAR", "E2E_FAR")
+        for tag, n in (("keep", keep), ("new", new)):
+            m = s.mark()
+            s.send(f"execute store result score {tag} e2e if entity @e[tag={tag}]")
+            s.send(f"scoreboard players get {tag} e2e")
+            s.wait(rf"{tag} has {n} \[e2e\]", m)
+
+    try:
+        s = env.start()
+        cmd_ok(s, "scoreboard objectives add e2e dummy", r"Created new objective")
+        for x, tag in ((0, "keep"), (520, "far")):
+            cmd_ok(s, f"forceload add {x} 0", r"force loaded")
+            cmd_ok(s, f"setblock {x} 100 0 minecraft:diamond_block", r"Changed the block", retries=20)
+            cmd_ok(s, f'summon armor_stand {x} 101 0 {{NoGravity:1b,Tags:["{tag}"]}}', r"Summoned new")
+        cmd_ok(s, "rfm save 0 0 0 base", r"Region saved as base")
+        cmd_ok(s, "rfm save 0 0 0 base", r'Region save failed: "base" already exists')
+        cmd_ok(s, "rfm save 40 40 0 none", r"Region save failed: r.40.40.mca does not exist")
+        cmd_ok(s, "save-on", r"already turned on")  # a failed save must not leave autosave off
+        cmd_ok(s, "rfm remove 40 40 0", r"no saved file")
+        cmd_ok(s, "rfm restore none", r"No saved region called none")
+        cmd_ok(s, "rfm list", r"base \| region 0 0 \(dimension 0\)")
+
+        for x in (0, 520):
+            cmd_ok(s, f"setblock {x} 100 0 minecraft:stone", r"Changed the block")
+        cmd_ok(s, "kill @e[tag=keep]", r"Killed")
+        cmd_ok(s, 'summon armor_stand 0 101 0 {NoGravity:1b,Tags:["new"]}', r"Summoned new")
+
+        m = s.mark()
+        s.send("rfm restore base")
+        s.wait(r"Restoring saved region base", m)
+        cmd_ok(s, "rfm del base", r"Another operation is in progress")
+        cmd_ok(s, "rfm abort", r"Restore cancelled")
+        s = swap(s, "rfm restore base", "Restore of saved region base .*")
+        expect(s, "minecraft:diamond_block", "minecraft:stone", 1, 0)
+
+        if mode == "inplace":  # the same code swaps the files in both modes
+            s = swap(s, "rfm remove 0 0 0", "Removal of region 0 0 .*")
+            expect(s, "minecraft:air", "minecraft:stone", 0, 0)
+            check_eventually(s, "execute if block 0 -61 0 minecraft:grass_block run say E2E_GROUND", "E2E_GROUND")
+            s = swap(s, "rfm restore _replaced", "Restore of saved region _replaced .*")
+            expect(s, "minecraft:diamond_block", "minecraft:stone", 1, 0)
+        cmd_ok(s, "rfm del base", r"Saved region base deleted")
+        s.send("stop")
+        s.wait_exit(0)
+        if mode == "restart":  # as if killed before the last rename: the boot puts the replaced files back
+            regions = env.dir / "qb_multi" / "regions"
+            (regions / "_replaced").rename(regions / "_swap")
+            s = env.start()
+            if s.find(r"A region restore or removal was interrupted: rolled back", 0) is None:
+                raise Fail("the interrupted region swap was not rolled back at boot")
+            expect(s, "minecraft:stone", "minecraft:stone", 0, 1)
+            s.send("stop")
+            s.wait_exit(0)
+    except BaseException:
+        report(env)
+        raise
+    finally:
+        env.close()
+
+
 def report(env):
     for s in env.servers[-1:]:
         print(scrub(s.tail(), env.dir), file=sys.stderr)
@@ -589,6 +667,9 @@ SCENARIOS = {
     "schedule": lambda c: schedule(c),
     "restart": lambda c: restore(c, "restart"),
     "inplace": lambda c: restore(c, "inplace"),
+    "region": lambda c: [region(c, m) for m in ("restart", "inplace")],
+    "region-restart": lambda c: region(c, "restart"),
+    "region-inplace": lambda c: region(c, "inplace"),
     "pending": lambda c: pending(c),
     "shutdown": lambda c: shutdown(c),
     "reload": lambda c: [reload_case(c, k) for k in ("pending", "countdown", "failed")],
