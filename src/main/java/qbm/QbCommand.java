@@ -639,6 +639,8 @@ public final class QbCommand {
         connections.clear();
         server.getNetworkIo().active = true;
         server.timeReference = Util.getMeasuringTimeMs(); // stale value + the old watchdog thread = false "tick took too long"
+        // As in a new server. Carpet's mobcap display crashes if the first tick is a multiple of 20 and a bot is online.
+        server.ticks = 0;
         server.stopped = false;
         server.running = true;
         server.runServer();
