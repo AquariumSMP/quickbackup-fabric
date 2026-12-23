@@ -164,21 +164,23 @@ public class BackupManager {
 
         try {
             long size = 0;
+            TreeHash hash = new TreeHash();
             if (config.backup_format.equals("zip")) {
                 Path zipFile = tmp.resolve(ZIP_NAME);
                 try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipFile))) {
                     zos.setLevel(config.compress_level);
                     for (String w : present) {
-                        zipTree(serverDir.resolve(w), w, zos);
+                        zipTree(serverDir.resolve(w), w, zos, hash);
                     }
                 }
                 size = Files.size(zipFile);
             } else {
                 for (String w : present) {
-                    size += copyTree(serverDir.resolve(w), tmp.resolve(w));
+                    size += copyTree(serverDir.resolve(w), w, tmp.resolve(w), hash);
                 }
             }
             info.size = size;
+            info.hash = hash.toString();
             writeInfo(tmp, info);
         } catch (IOException | RuntimeException e) {
             deleteRecursively(tmp);
@@ -226,25 +228,26 @@ public class BackupManager {
         Path tmp = Files.createTempDirectory(serverDir, "qb_restore_");
         try {
             long size;
+            TreeHash hash = new TreeHash();
             Path zip = slotDir(slot).resolve(ZIP_NAME);
             if (info.format.equals("zip") || Files.exists(zip)) {
                 size = Files.size(zip);
-                unzip(zip, tmp);
+                unzip(zip, tmp, hash);
             } else {
                 size = 0;
                 for (String w : config.world_names) {
                     Path b = slotDir(slot).resolve(w);
                     if (Files.isDirectory(b)) {
-                        size += copyTree(b, tmp.resolve(w));
+                        size += copyTree(b, w, tmp.resolve(w), hash);
                     }
                 }
             }
-            // ponytail: size-only verification, no hash; add SHA-256 to info.json if needed.
             // size == 0 means legacy/unknown and skips the check. copyTree re-applies ignored_files, so if that
             // list changed since the backup was made the sizes differ and the restore is refused.
             if (info.size > 0 && size != info.size) {
                 throw new IOException("backup size mismatch: expected " + info.size + ", found " + size);
             }
+            hash.check(info.hash);
             if (config.world_names.stream().noneMatch(w -> Files.isDirectory(tmp.resolve(w)))) {
                 throw new IOException("backup contains no world folder");
             }
@@ -367,7 +370,7 @@ public class BackupManager {
             for (String w : config.world_names) {
                 Path b = slotDir(slot).resolve(w);
                 if (Files.isDirectory(b)) {
-                    zipTree(b, w, zos);
+                    zipTree(b, w, zos, new TreeHash());
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -394,7 +397,7 @@ public class BackupManager {
         return false;
     }
 
-    private long copyTree(Path src, Path dst) throws IOException {
+    private long copyTree(Path src, String prefix, Path dst, TreeHash hash) throws IOException {
         long[] total = {0};
         Files.walkFileTree(src, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
             @Override
@@ -410,6 +413,7 @@ public class BackupManager {
                     Files.copy(file, to, StandardCopyOption.REPLACE_EXISTING);
                     // Size of the copy, not attrs.size(): the source may change meanwhile and stage() recounts copies.
                     total[0] += Files.size(to);
+                    hash.add(entryName(prefix, src.relativize(file)), to);
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -417,7 +421,7 @@ public class BackupManager {
         return total[0];
     }
 
-    private void zipTree(Path src, String prefix, ZipOutputStream zos) throws IOException {
+    private void zipTree(Path src, String prefix, ZipOutputStream zos, TreeHash hash) throws IOException {
         Files.walkFileTree(src, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
@@ -429,8 +433,11 @@ public class BackupManager {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (!isIgnored(file.getFileName().toString())) {
-                    zos.putNextEntry(new ZipEntry(entryName(prefix, src.relativize(file))));
-                    Files.copy(file, zos);
+                    String name = entryName(prefix, src.relativize(file));
+                    zos.putNextEntry(new ZipEntry(name));
+                    try (InputStream in = hash.add(name, Files.newInputStream(file))) {
+                        in.transferTo(zos);
+                    }
                     zos.closeEntry();
                 }
                 return FileVisitResult.CONTINUE;
@@ -443,7 +450,7 @@ public class BackupManager {
         return rel.isEmpty() ? prefix : prefix + "/" + rel;
     }
 
-    private static void unzip(Path zip, Path dest) throws IOException {
+    private static void unzip(Path zip, Path dest, TreeHash hash) throws IOException {
         Path root = dest.toAbsolutePath().normalize();
         // ZipFile (not ZipInputStream) because it reads the central directory: a truncated zip fails up front
         // instead of silently ending with a half-extracted world.
@@ -459,7 +466,7 @@ public class BackupManager {
                     Files.createDirectories(out);
                 } else {
                     Files.createDirectories(out.getParent());
-                    try (InputStream in = zf.getInputStream(e)) {
+                    try (InputStream in = hash.add(e.getName(), zf.getInputStream(e))) {
                         Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
                     }
                 }

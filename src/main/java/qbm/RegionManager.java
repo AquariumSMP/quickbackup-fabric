@@ -65,7 +65,9 @@ public class RegionManager {
         Path tmp = dir.resolve(TMP);
         BackupManager.deleteRecursively(tmp);
         try {
-            info.size = copy(dimDir(world, dim), tmp, files(world, dim, x, z));
+            TreeHash hash = new TreeHash();
+            info.size = copy(dimDir(world, dim), tmp, files(world, dim, x, z), hash);
+            info.hash = hash.toString();
             writeInfo(tmp, info);
             Files.move(tmp, dir.resolve(name));
         } catch (IOException | RuntimeException e) {
@@ -121,10 +123,12 @@ public class RegionManager {
         BackupManager.deleteRecursively(tmp);
         try {
             Path src = dir.resolve(name);
-            long size = copy(src, tmp, files(src, 0, info.x, info.z)); // a saved region is laid out like the Overworld
+            TreeHash hash = new TreeHash();
+            long size = copy(src, tmp, files(src, 0, info.x, info.z), hash); // a saved region is laid out like the Overworld
             if (size != info.size) {
                 throw new IOException("saved region size mismatch: expected " + info.size + ", found " + size);
             }
+            hash.check(info.hash);
             return tmp;
         } catch (IOException | RuntimeException e) {
             BackupManager.deleteRecursively(tmp);
@@ -146,9 +150,12 @@ public class RegionManager {
         RegionInfo info = info(dim, x, z);
         info.world = world.toAbsolutePath().normalize().toString();
         info.files = files(world, dim, x, z);
+        TreeHash hash = new TreeHash();
         for (String f : info.files) {
             info.size += Files.size(root.resolve(f));
+            hash.add(f, root.resolve(f));
         }
+        info.hash = hash.toString();
         Files.createDirectories(swap);
         writeInfo(swap, info);
         try {
@@ -246,12 +253,13 @@ public class RegionManager {
         return out;
     }
 
-    private static long copy(Path from, Path to, List<String> files) throws IOException {
+    private static long copy(Path from, Path to, List<String> files, TreeHash hash) throws IOException {
         long size = 0;
         for (String f : files) {
             Files.createDirectories(to.resolve(f).getParent());
             Files.copy(from.resolve(f), to.resolve(f));
             size += Files.size(to.resolve(f));
+            hash.add(f, to.resolve(f));
         }
         return size;
     }
