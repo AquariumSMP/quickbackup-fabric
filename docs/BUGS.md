@@ -150,3 +150,41 @@ connection stays open: the first tick ticked that player in the old, closed worl
 **Fix.** `rerun()` closes and drops the old connections before the server starts again.
 
 **Regression test.** `python3 tests/e2e.py inplace` (8 players online; their files must equal the slot's afterwards).
+
+## With C2ME, a restore in restart mode is not applied
+
+- Severity: high
+- Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "restart"`, with C2ME or another mod that exits the JVM)
+- Status: fixed, not released yet.
+
+**Impact.** The server stopped but came back with the old world, without any error in the log. `/rfm restore` and
+`/rfm remove` were affected too. If the process died between the two renames, the next boot rolled the restore back.
+
+**Cause.** The files were swapped by a separate thread after the server thread had ended. C2ME calls `System.exit` at
+that moment, which does not wait for other threads.
+
+**Workaround.** `restore_mode: "inplace"`.
+
+**Fix.** The swap runs on the server thread, in `SERVER_STOPPED`, after the handlers of all other mods. The separate
+thread remains only for a final save that crashes, because then `SERVER_STOPPED` is not fired.
+
+**Regression test.** `python3 tests/e2e.py restart` (the swap must be logged by the server thread).
+
+## With carpet-fixes, nobody can join an offline-mode server after an inplace restore
+
+- Severity: high for servers with `online-mode=false` (for example behind a proxy); no effect with `online-mode=true`
+- Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`, with carpet-fixes)
+- Status: fixed, not released yet.
+
+**Impact.** After the restore the server asked every client to authenticate: players without a session could not join.
+
+**Cause.** carpet-fixes has an `onlineMode` rule (default `true`). At boot it waits for the worlds to load before
+applying defaults, but its "worlds are loaded" flag is never cleared, so the second start in the same process applied
+`true` over `server.properties`.
+
+**Workaround.** `restore_mode: "restart"`, or a full restart after the restore.
+
+**Fix.** The flag is cleared before the server starts again.
+
+**Regression test.** None with carpet-fixes itself (tested by hand); `python3 tests/e2e.py inplace` checks that a player
+can join again after a restore.

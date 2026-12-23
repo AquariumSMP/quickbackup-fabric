@@ -98,7 +98,7 @@ Same flow as [Textile Backup](https://github.com/Szum123321/textile_backup). `/q
 1. While the server shuts down, the slot is extracted/copied into a temp folder `qb_restore_*` inside the server folder
    and verified (recorded size vs actual size, zip central directory). If verification fails the error is logged and
    the world is **not touched**.
-2. Once the server thread is dead (world saved, session lock released), the current world is moved to
+2. Once the server has stopped (world saved, session lock released), the current world is moved to
    `qb_multi/overwrite/` and the staged one is moved into place. If anything fails the original world is moved
    back. The temp folder is always deleted. The current world is never deleted: it is only renamed.
 3. What happens next depends on `restore_mode`:
@@ -148,7 +148,15 @@ What is **not** reloaded in inplace mode (use `restart` if it matters; not teste
 data packs or world generation settings): data packs and the world generation/dimension registries, mod configs,
 and any state that other mods keep in memory (the JVM is not new). `server.properties` is read again, as at boot.
 Fabric lifecycle events fire again (`SERVER_STOPPED`, `SERVER_STARTING`, `SERVER_STARTED`, world load/unload), which
-other mods may not expect; only this mod and Fabric API were tested.
+other mods may not expect.
+
+### Other mods
+
+Both restore modes and `/rfm` were tested on a 1.20.1 server with 37 other mods, among them Carpet, Carpet Extra, carpet-fixes,
+Carpet TIS and TCTC Addition, C2ME, VMP, Lithium, Starlight, Krypton, ServerCore, ModernFix, WorldEdit, Syncmatica and
+EssentialAddons, with fake players online. Two of them need special handling, which is built in:
+- C2ME exits the process as soon as the server is done, so the files are swapped before that.
+- carpet-fixes would turn `online-mode` on after an inplace restart; its state is reset first.
 
 Console input: only one thread ever reads stdin. `Worldkeep-Stdin` owns it and every server run reads a view of it;
 the previous run's console reader gets EOF and exits. (Without this, readers left over from earlier restores competed

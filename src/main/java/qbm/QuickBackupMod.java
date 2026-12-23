@@ -2,8 +2,10 @@ package qbm;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.util.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,6 +92,9 @@ public class QuickBackupMod implements ModInitializer {
             QbCommand.awaitBackup(server);
             QbCommand.cancelSchedule();
         });
-        ServerLifecycleEvents.SERVER_STOPPED.register(QbCommand::onServerStopped);
+        // After every other mod's handler: one that saves here must still write to the old world.
+        Identifier last = new Identifier("worldkeep", "last");
+        ServerLifecycleEvents.SERVER_STOPPED.addPhaseOrdering(Event.DEFAULT_PHASE, last);
+        ServerLifecycleEvents.SERVER_STOPPED.register(last, QbCommand::onServerStopped);
     }
 }

@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.datafixers.util.Pair;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.entity.boss.CommandBossBar;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.network.ClientConnection;
@@ -48,6 +49,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
@@ -85,8 +87,9 @@ public final class QbCommand {
     private static ScheduledFuture<?> schedule = null;
     // Last backup or region save (the whole chain, including its callback), waited for by awaitBackup at SERVER_STOPPING.
     private static CompletableFuture<?> backup = null;
-    // Inplace restore: staging started when the countdown ended, consumed by onServerStopped.
-    private static CompletableFuture<Path> inplaceStage = null;
+    // Staging started when the countdown ended, consumed by swapFiles.
+    private static final AtomicReference<CompletableFuture<Path>> staging = new AtomicReference<>();
+    private static boolean restartInPlace = false;
 
     /**
      * World files to replace once the server is down. Used by /qb confirm, /rfm restore and /rfm remove, which only
@@ -390,10 +393,8 @@ public final class QbCommand {
 
     /** SERVER_STOPPING: finish the copy before vanilla writes the world, without preventing the final save. */
     static void awaitBackup(MinecraftServer server) {
-        if (backup == null) return;
-        if (!backup.isDone()) {
-            QuickBackupMod.LOGGER.info("Waiting for the backup to finish before shutdown");
-        }
+        if (backup == null || backup.isDone()) return; // its result was already reported
+        QuickBackupMod.LOGGER.info("Waiting for the backup to finish before shutdown");
         while (true) {
             try {
                 // whenComplete's future covers an inline callback but does not wait for a queued one to run.
@@ -503,26 +504,31 @@ public final class QbCommand {
             countdown.cancel(false);
             cancelSchedule();
             Swap job = swap;
-            if (QuickBackupMod.config().inplace()) {
-                broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; it will come back by itself..."));
-                // Staging overlaps the shutdown; onServerStopped (server thread) waits for it, swaps and restarts.
-                inplaceStage = CompletableFuture.supplyAsync(() -> {
+            restartInPlace = QuickBackupMod.config().inplace();
+            broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; " + (restartInPlace
+                    ? "it will come back by itself..." : "an external restarter must start it again...")));
+            // Staging overlaps the shutdown; onServerStopped waits for it and swaps.
+            staging.set(CompletableFuture.supplyAsync(() -> {
+                try {
+                    return job.stage().run();
+                } catch (IOException e) {
+                    throw new CompletionException(e);
+                }
+            }, IO));
+            if (!restartInPlace) {
+                // SERVER_STOPPED is not fired if the final save crashes: swap anyway, the world may be broken.
+                Thread serverThread = Thread.currentThread();
+                Thread t = new Thread(() -> {
                     try {
-                        return job.stage().run();
-                    } catch (IOException e) {
-                        throw new CompletionException(e);
+                        serverThread.join();
+                    } catch (InterruptedException e) {
+                        return;
                     }
-                }, IO);
-                server.stop(false);
-                return;
+                    swapFiles();
+                }, "Worldkeep-Restore");
+                t.setDaemon(false);
+                t.start();
             }
-            Thread serverThread = Thread.currentThread();
-            broadcast(server, info("Stopping the server to " + job.verb() + " " + job.what() + "; an external restarter must start it again..."));
-            // Non-daemon thread, started BEFORE stop so staging overlaps the shutdown and the JVM stays alive
-            // until the swap is done (the external restarter sees a clean exit afterwards).
-            Thread t = new Thread(() -> runRestore(job, serverThread), "Worldkeep-Restore");
-            t.setDaemon(false);
-            t.start();
             server.stop(false);
             return;
         }
@@ -535,24 +541,24 @@ public final class QbCommand {
         secondsLeft--;
     }
 
-    /** Runs off the server thread: stage while the server shuts down, swap once its thread is dead. */
-    private static void runRestore(Swap job, Thread serverThread) {
-        Path staged;
-        try {
-            staged = job.stage().run();
-        } catch (IOException | RuntimeException e) {
-            QuickBackupMod.LOGGER.error(job.name() + " aborted: staging/verification failed, world untouched", e);
-            return;
+    /** Waits for the staging and swaps the files, once. Call only when the server has saved and closed the world. */
+    private static boolean swapFiles() {
+        CompletableFuture<Path> stage = staging.getAndSet(null);
+        if (stage == null) {
+            return false;
         }
+        Swap job = swap;
+        Path staged = null;
         try {
-            serverThread.join(); // world saved and session lock released after this
+            staged = stage.join();
             job.apply().run(staged);
             QuickBackupMod.LOGGER.info("{} complete; {}", job.name(), job.kept());
-        } catch (InterruptedException | IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             QuickBackupMod.LOGGER.error(job.name() + " failed (original world kept or rolled back)", e);
         } finally {
             deleteStaged(staged);
         }
+        return true;
     }
 
     private static void deleteStaged(@Nullable Path staged) {
@@ -565,25 +571,13 @@ public final class QbCommand {
     }
 
     /**
-     * SERVER_STOPPED handler (server thread, nested inside shutdown()). For an inplace swap: wait for the staging,
-     * swap the world in (or keep the old one if anything failed), then start this same MinecraftServer again.
+     * SERVER_STOPPED handler (server thread, nested inside shutdown()). Swaps the files here, not after the thread ends,
+     * because some mods (C2ME) call System.exit as soon as the server is done. In inplace mode it then starts this same
+     * MinecraftServer again, with the old world if anything failed.
      */
     static void onServerStopped(MinecraftServer server) {
-        CompletableFuture<Path> stage = inplaceStage;
-        if (stage == null) {
+        if (!swapFiles() || !restartInPlace) {
             return;
-        }
-        inplaceStage = null;
-        Swap job = swap;
-        Path staged = null;
-        try {
-            staged = stage.join();
-            job.apply().run(staged);
-            QuickBackupMod.LOGGER.info("{} complete; {}", job.name(), job.kept());
-        } catch (IOException | RuntimeException e) {
-            QuickBackupMod.LOGGER.error(job.name() + " failed (original world kept or rolled back)", e);
-        } finally {
-            deleteStaged(staged);
         }
         busy = false;
         stopping = false;
@@ -635,6 +629,7 @@ public final class QbCommand {
         // Readers competing for fd 0 lose and mangle input, so the new thread gets a fresh view of stdin and the old
         // view sees EOF (see ConsoleInput). ponytail: one idle daemon watchdog thread is left behind per restore.
         System.setIn(ConsoleInput.rotate());
+        resetCarpetFixes();
         // The old players' connections are still listed: the first tick would save their pre-restore data over the
         // restored playerdata/, or hang ticking a still open one in the closed world.
         List<ClientConnection> connections = server.getNetworkIo().getConnections();
@@ -647,6 +642,19 @@ public final class QbCommand {
         server.stopped = false;
         server.running = true;
         server.runServer();
+    }
+
+    /**
+     * carpet-fixes never clears this flag, so on a second start it applies its onlineMode default (true) over
+     * server.properties, and nobody can log in to an offline-mode server (for example behind a proxy).
+     */
+    private static void resetCarpetFixes() {
+        if (!FabricLoader.getInstance().isModLoaded("carpet-fixes")) return;
+        try {
+            Class.forName("carpetfixes.CarpetFixesServer").getField("areWorldsLoaded").setBoolean(null, false);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            QuickBackupMod.LOGGER.warn("Could not reset carpet-fixes: online-mode may be wrong until a full restart ({})", e.toString());
+        }
     }
 
     static int abort(ServerCommandSource src) {
