@@ -152,7 +152,7 @@ other mods may not expect.
 
 ### Other mods
 
-Both restore modes and `/rfm` were tested on a 1.20.1 server with 37 other mods, among them Carpet, Carpet Extra, carpet-fixes,
+Both restore modes and `/rfm` were tested on a 1.19.4 server with 35 other mods (and 37 on 1.20.1), among them Carpet, Carpet Extra, carpet-fixes,
 Carpet TIS and TCTC Addition, C2ME, VMP, Lithium, Starlight, Krypton, ServerCore, ModernFix, WorldEdit, Syncmatica and
 EssentialAddons, with fake players online. Two of them need special handling, which is built in:
 - C2ME exits the process as soon as the server is done, so the files are swapped before that.
