@@ -2,7 +2,7 @@
 
 ## Pending restore can target a different backup after slot rotation
 
-- Issue: https://github.com/judamar/quickbackup-fabric/issues/1
+- Issue: https://github.com/AquariumSMP/worldkeep/issues/1
 - Severity: high
 - Affected version: 1.0.0
 - Status: fixed in 1.0.1.
@@ -26,7 +26,7 @@ then fails, the restore stays cancelled (the safe choice). An expired pending re
 
 ## Server shutdown can save the world while a backup is being copied
 
-- Issue: https://github.com/judamar/quickbackup-fabric/issues/2
+- Issue: https://github.com/AquariumSMP/worldkeep/issues/2
 - Severity: medium
 - Affected version: 1.0.0
 - Status: fixed in 1.0.1.
@@ -54,7 +54,7 @@ save. It does not cover a copy that fails while the wait is in progress, a crash
 
 ## Reload can leave a pending restore pointing at another backup folder
 
-- Issue: https://github.com/judamar/quickbackup-fabric/issues/6
+- Issue: https://github.com/AquariumSMP/worldkeep/issues/6
 - Severity: medium
 - Affected version: 1.0.0
 - Status: fixed in 1.0.1.
@@ -132,7 +132,7 @@ to roll back an interrupted restore).
 
 - Severity: high
 - Affected versions: 1.0.0, 1.0.1, 1.0.2 (`restore_mode: "inplace"` only)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.0.
 
 **Impact.** Players connected when the restore started came back with the position, inventory, ender chest, XP, game
 mode and effects from just before the restore, not those of the backup. The rest of the world was restored, so items
