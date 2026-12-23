@@ -7,6 +7,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.datafixers.util.Pair;
 import net.minecraft.entity.boss.CommandBossBar;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.ClientConnection;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.RegistryOps;
 import net.minecraft.scoreboard.Scoreboard;
@@ -35,6 +36,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -602,6 +604,13 @@ public final class QbCommand {
         // Readers competing for fd 0 lose and mangle input, so the new thread gets a fresh view of stdin and the old
         // view sees EOF (see ConsoleInput). ponytail: one idle daemon watchdog thread is left behind per restore.
         System.setIn(ConsoleInput.rotate());
+        // The old players' connections are still listed: the first tick would save their pre-restore data over the
+        // restored playerdata/, or hang ticking a still open one in the closed world.
+        List<ClientConnection> connections = server.getNetworkIo().getConnections();
+        for (ClientConnection c : List.copyOf(connections)) {
+            c.disconnect(Text.translatable("multiplayer.disconnect.server_shutdown"));
+        }
+        connections.clear();
         server.getNetworkIo().active = true;
         server.timeReference = Util.getMeasuringTimeMs(); // stale value + the old watchdog thread = false "tick took too long"
         server.stopped = false;

@@ -102,7 +102,8 @@ port bind, world load). Players are kicked when the server stops and can reconne
 needs an access widener (`qbm.accesswidener`) for a few `MinecraftServer` members. Things that are replaced before
 the restart because the first run closed or consumed them: the level session (lock), the player-data handler,
 `level.dat` (re-read from the restored world), the scoreboard/teams and boss bars (cleared, then loaded from the
-restored files), the network IO flag and the console input (the old console reader is retired, see below).
+restored files), the old players' connections (closed and dropped, so their data is not saved over the restored one),
+the network IO flag and the console input (the old console reader is retired, see below).
 
 What is restored (measured on a dev server, 5 restores in a row, alternating two slots, plus one failed restore):
 - `restart` mode: every file of the world folder is identical to the slot (hash of all files, taken right after the swap).

@@ -5,6 +5,7 @@ Usage: python3 tests/e2e.py [scenario ...]   (no arguments: all). Needs Python 3
 Never touches run/: every server runs with a fresh temp directory as its working directory.
 """
 import contextlib
+import io
 import json
 import os
 import re
@@ -143,7 +144,7 @@ class Env:
             "server-ip=127.0.0.1", f"server-port={self.port}", "online-mode=false",
             "level-type=minecraft\\:flat", "generate-structures=false", "allow-nether=false",
             "view-distance=3", "simulation-distance=3", "enable-rcon=false", "enable-query=false",
-            "spawn-protection=0", ""]))
+            "spawn-protection=0", "network-compression-threshold=-1", ""]))
 
     def start(self):
         s = Server(self.cmd, self.dir)
@@ -179,6 +180,43 @@ def launch_command():
     if any(re.search(r"gameDir|/run(-[\d.]+)?(/|$)", a) for a in cmd):
         raise Fail("launch command overrides the game directory")
     return cmd
+
+
+def join(env, name):
+    """Logs an offline 1.20.1 player in and discards what the server sends. It never answers keep-alives: kicked after 30 s."""
+    def string(t):
+        return bytes([len(t)]) + t.encode()
+
+    def packet(body):  # every length sent here is < 128, so one byte is a valid VarInt
+        return bytes([len(body)]) + body
+
+    def varint(stream):
+        raw = stream.read(1)
+        while raw and raw[-1] & 0x80:
+            raw += stream.read(1)
+        return raw, sum((b & 0x7F) << 7 * i for i, b in enumerate(raw))
+
+    sk = socket.create_connection(("127.0.0.1", env.port), 10)
+    sk.settimeout(None)
+    handshake = b"\x00" + b"\xfb\x05" + string("127.0.0.1") + env.port.to_bytes(2, "big") + b"\x02"  # protocol 763, login
+    sk.sendall(packet(handshake) + packet(b"\x00" + string(name) + b"\x00"))
+
+    def drain():
+        with sk, sk.makefile("rb") as f, contextlib.suppress(OSError):
+            while length := varint(f)[1]:
+                body = io.BytesIO(f.read(length))
+                kind = body.read(1)
+                if kind == b"\x04":  # Fabric API's login query: answer "not understood", like a vanilla client
+                    sk.sendall(packet(b"\x02" + varint(body)[0] + b"\x00"))
+                elif kind == b"\x02":  # logged in
+                    break
+            while f.read1(65536):
+                pass
+    threading.Thread(target=drain, daemon=True).start()
+
+
+def player_files(world):
+    return {f.relative_to(world): f.read_bytes() for d in ("playerdata", "stats") for f in (world / d).iterdir()}
 
 
 def info(env, slot):
@@ -251,7 +289,14 @@ def restore(cmd, mode):
         cmd_ok(s, "setblock 0 100 0 minecraft:diamond_block", r"Changed the block", retries=20)
         cmd_ok(s, "scoreboard objectives add e2e dummy", r"Created new objective")
         cmd_ok(s, "scoreboard players set marker e2e 1", r"Set \[e2e\] for marker to 1")
+        # Several players: whether vanilla handles a disconnect before the swap is a race, one player may win it.
+        for i in range(8):
+            m = s.mark()
+            join(env, f"E2E{i}")
+            s.wait(rf"E2E{i} joined the game", m)
+        cmd_ok(s, "xp set @a 5 levels", r"Set 5 experience levels on 8 players")
         cmd_ok(s, "qb make restoretest", r"Backup created")
+        cmd_ok(s, "xp set @a 9 levels", r"Set 9 experience levels on 8 players")
         cmd_ok(s, "setblock 0 100 0 minecraft:stone", r"Changed the block")
         cmd_ok(s, "scoreboard players set marker e2e 2", r"Set \[e2e\] for marker to 2")
         cmd_ok(s, "scoreboard objectives add after dummy", r"Created new objective")
@@ -259,6 +304,8 @@ def restore(cmd, mode):
         m = s.mark()
         s.send("qb confirm")
         done = s.wait(r"Restore of slot 1 complete", m, T_EXIT, forbid=r"Restore of slot \d+ (failed|aborted)")
+        if s.find(r"Timed out", 0) is not None:
+            raise Fail("a player was kicked before the restore, so it did not cover online players")
         if mode == "restart":
             s.wait_exit(0)
             s = env.start()
@@ -269,6 +316,9 @@ def restore(cmd, mode):
         check_eventually(s, "execute if block 0 100 0 minecraft:diamond_block run say E2E_BLOCK_OK", "E2E_BLOCK_OK")
         check_eventually(s, "execute if score marker e2e matches 1 run say E2E_SCORE_OK", "E2E_SCORE_OK")
         cmd_ok(s, "scoreboard objectives add after dummy", r"Created new objective")  # was removed by the restore
+        # The players who were online must not be saved again over the restored files.
+        if player_files(env.dir / "world") != player_files(env.dir / "qb_multi" / "slot1" / "world"):
+            raise Fail("player data differs from the backup after the restore")
         cmd_ok(s, "qb make second", r"Backup created")  # busy/stopping state was reset
         s.send("stop")
         s.wait_exit(0)

@@ -127,3 +127,26 @@ to roll back an interrupted restore).
 **Fix.** The server does not start until the file is fixed or deleted. `/qb reload` keeps the old config, as before.
 
 **Regression test.** `python3 tests/e2e.py config`.
+
+## An inplace restore with players online keeps their current data or hangs the server
+
+- Severity: high
+- Affected versions: 1.0.0, 1.0.1, 1.0.2 (`restore_mode: "inplace"` only)
+- Status: fixed, not released yet.
+
+**Impact.** Players connected when the restore started came back with the position, inventory, ender chest, XP, game
+mode and effects from just before the restore, not those of the backup. The rest of the world was restored, so items
+could be duplicated or lost. Statistics and advancements were restored correctly. With several players the server could
+instead hang right after `Done`, with the restored world already in place.
+
+**Cause.** `ServerNetworkIo` survives the restart and still listed the old connections. Its first tick ran their
+disconnect, and `PlayerManager.remove` saved the old player entities into the restored `playerdata/`. It is a race: if
+the socket closes fast enough, vanilla handles the disconnect during the shutdown, before the swap. But then
+`PlayerManager.disconnectAllPlayers`, which loops by index over the list it is shrinking, skips the next player, whose
+connection stays open: the first tick ticked that player in the old, closed world and waited forever for a chunk.
+
+**Workaround.** `restore_mode: "restart"`, or have everyone leave before the countdown ends.
+
+**Fix.** `rerun()` closes and drops the old connections before the server starts again.
+
+**Regression test.** `python3 tests/e2e.py inplace` (8 players online; their files must equal the slot's afterwards).
