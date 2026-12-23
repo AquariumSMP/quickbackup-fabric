@@ -306,6 +306,8 @@ def restore(cmd, mode):
         done = s.wait(r"Restore of slot 1 complete", m, T_EXIT, forbid=r"Restore of slot \d+ (failed|aborted)")
         if s.find(r"Timed out", 0) is not None:
             raise Fail("a player was kicked before the restore, so it did not cover online players")
+        if "[Server thread/" not in s.lines[done]:
+            raise Fail("the files must be swapped on the server thread: mods may exit the JVM once it is done")
         if mode == "restart":
             s.wait_exit(0)
             s = env.start()
@@ -319,6 +321,9 @@ def restore(cmd, mode):
         # The players who were online must not be saved again over the restored files.
         if player_files(env.dir / "world") != player_files(env.dir / "qb_multi" / "slot1" / "world"):
             raise Fail("player data differs from the backup after the restore")
+        m = s.mark()
+        join(env, "E2E0")
+        s.wait(r"E2E0 joined the game", m)
         cmd_ok(s, "qb make second", r"Backup created")  # busy/stopping state was reset
         s.send("stop")
         s.wait_exit(0)
