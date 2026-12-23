@@ -155,7 +155,7 @@ connection stays open: the first tick ticked that player in the old, closed worl
 
 - Severity: high
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "restart"`, with C2ME or another mod that exits the JVM)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** The server stopped but came back with the old world, without any error in the log. `/rfm restore` and
 `/rfm remove` were affected too. If the process died between the two renames, the next boot rolled the restore back.
@@ -174,7 +174,7 @@ thread remains only for a final save that crashes, because then `SERVER_STOPPED`
 
 - Severity: high for servers with `online-mode=false` (for example behind a proxy); no effect with `online-mode=true`
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`, with carpet-fixes)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** After the restore the server asked every client to authenticate: players without a session could not join.
 
@@ -193,7 +193,7 @@ can join again after a restore.
 
 - Severity: medium
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** About 1 in 20 inplace restores crashed in the first tick (`"lastSpawner" is null` in Carpet's
 `SpawnReporter`) if a fake player was back before that tick (EssentialAddons' `reloadFakePlayers`) and was subscribed to
@@ -209,3 +209,46 @@ ends there is no mob-spawning data yet. In a new server the first tick is number
 
 **Regression test.** None automated (the e2e server has no Carpet). Tested by setting the counter to 19 with `jdb`
 before the restart: it always crashed before the fix, and does not after it.
+
+## With RCON or query enabled, the process never exits after an inplace restore
+
+- Severity: high
+- Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"` with `enable-rcon=true` or `enable-query=true`)
+- Status: fixed in 1.1.1.
+
+**Impact.** After an inplace restore, `/stop` saved the world but the process stayed alive, so a restart script or panel
+waited forever. The world was not affected.
+
+**Cause.** Vanilla stops both listeners in `exit()`, after the point where the server is started again. The old ones kept
+their ports, the new ones could not start, and nothing stopped the old (non-daemon) threads at the end.
+
+**Workaround.** Kill the process once `All dimensions are saved` is logged, or `restore_mode: "restart"`.
+
+**Fix.** The listeners are stopped before the server starts again.
+
+**Regression test.** `python3 tests/e2e.py inplace` (RCON and query are now enabled in every scenario).
+
+## A stalled R2 upload blocks every later backup
+
+- Severity: high if `auto_upload` is on
+- Affected versions: 1.0.0 to 1.1.0
+- Status: fixed in 1.1.1.
+
+**Impact.** If the connection died during an upload, it could wait forever. Until a restart, backups (also scheduled
+ones), restores and `/rfm` were refused with "Another operation is in progress".
+
+**Cause.** The HTTP request had no time limit.
+
+**Workaround.** Restart the server.
+
+**Fix.** 30 s to connect, and 10 minutes plus 1 s per 100 KB for the upload; after that it fails with a message.
+
+**Regression test.** `R2UploaderTest.aServerThatNeverAnswersDoesNotBlockForever`.
+
+## Smaller fixes in 1.1.1
+
+- Temp files left by a killed process (`upload_*.zip`, as big as the world, and `tmp_new`) are deleted at the next boot.
+- If saving the world before a backup throws an unexpected exception (a mod), autosave is turned on again and backups
+  are not blocked.
+- The config file is only written when something changes, not on every boot, and an empty one (typical after a power cut)
+  stops the boot like any other broken config, instead of silently using the defaults.

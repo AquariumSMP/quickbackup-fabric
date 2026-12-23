@@ -3,7 +3,6 @@ package qbm;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -175,22 +174,21 @@ public class Config {
         }
     }
 
-    /** Reads the file (creating it with defaults if missing) and rewrites it with any new keys. */
+    /** Reads the file (creating it with defaults if missing) and rewrites it if there are new keys or fixed values. */
     public static Config load(Path file) throws IOException {
-        Config cfg = null;
-        if (Files.exists(file)) {
-            try (BufferedReader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                cfg = GSON.fromJson(r, Config.class);
-            }
-        }
+        String old = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : null;
+        Config cfg = old == null ? new Config() : GSON.fromJson(old, Config.class);
         if (cfg == null) {
-            cfg = new Config();
+            throw new IOException(file + " is empty"); // typical after a power cut; defaults would hide it
         }
         cfg.validate();
         if (file.getParent() != null) {
             Files.createDirectories(file.getParent());
         }
-        Files.writeString(file, GSON.toJson(cfg), StandardCharsets.UTF_8);
+        String json = GSON.toJson(cfg);
+        if (!json.equals(old)) { // not on every boot: a power cut while writing would leave a broken file
+            Files.writeString(file, json, StandardCharsets.UTF_8);
+        }
         return cfg;
     }
 }
