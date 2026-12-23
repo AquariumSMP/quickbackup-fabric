@@ -11,7 +11,7 @@ Worldkeep (mod id `worldkeep`; called QuickBackup, id `quickbackup`, up to 1.0.2
 JDK 17 required. Always use the wrapper (`./gradlew`, Gradle 8.5): Loom 1.3 may break with a newer system Gradle.
 
 ```
-./gradlew build     # jar -> build/libs/worldkeep-1.0.2.jar (drop in mods/ with Fabric API)
+./gradlew build     # jar -> build/libs/worldkeep-1.1.0.jar (drop in mods/ with Fabric API)
 ```
 
 Versions (Minecraft, Yarn, loader, Fabric API, mod version) are all in `gradle.properties`. Yarn mappings are used, so Minecraft class/method names are Yarn names (`ServerCommandSource`, `Text.literal`, ...), not Mojang's. No dependencies beyond Minecraft/Fabric/Gson (shipped with the game): the R2 upload is JDK-only. `src/main/resources/qbm.accesswidener` (wired in `fabric.mod.json` and `loom { accessWidenerPath }`) widens `MinecraftServer.runServer/running/stopped/timeReference` and un-finals `session/saveHandler/saveProperties` for the inplace restore; no mixins.
