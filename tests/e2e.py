@@ -607,7 +607,7 @@ def stop_countdown(cmd, mode):
 
 
 def bad_config(cmd):
-    """A config that cannot be parsed must stop the boot, not run with default settings."""
+    """A config that cannot be parsed stops the boot; an empty one starts with the defaults and a warning."""
     env = Env(cmd, {})
     conf = env.dir / "config" / "QuickBackupM.json"
     try:
@@ -623,6 +623,21 @@ def bad_config(cmd):
             raise Fail("a world was generated")
         if conf.read_text() != "{ not json":
             raise Fail("the broken config was overwritten")
+
+        for empty in ("", "\0" * 64):  # both are what a power cut may leave
+            conf.write_text(empty)
+            s = env.start()
+            for n in range(2):  # early in the boot, and again at the end, where it is easier to see
+                if len([l for l in s.lines if "QuickBackupM.json was empty" in l and "/WARN]" in l]) <= n:
+                    s.wait(r"QuickBackupM.json was empty", s.wait(r"Done \(", 0), T_CMD)
+            if json.loads(conf.read_text())["schedule_enabled"] is not False:
+                raise Fail("the defaults were not written")
+            m = s.mark()
+            conf.write_text(empty)
+            s.send("qb reload")  # while running, an empty file must not replace good settings
+            s.wait(r"Error reloading the configuration", m, T_CMD, forbid=r"Configuration reloaded")
+            s.send("stop")
+            s.wait_exit(0)
     except BaseException:
         report(env)
         raise

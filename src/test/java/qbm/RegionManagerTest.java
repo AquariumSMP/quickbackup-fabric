@@ -137,8 +137,13 @@ class RegionManagerTest {
     @Test
     void damagedSaveIsNotRestored() throws IOException {
         m.save("base", world, 0, 0, 0, "test");
-        Files.writeString(dir.resolve("qb_multi/regions/base/region/r.0.0.mca"), "x");
-        assertThrows(IOException.class, () -> m.stage("base"));
+        for (String damaged : List.of("x", "olD region")) { // other size, same size
+            Files.writeString(dir.resolve("qb_multi/regions/base/region/r.0.0.mca"), damaged);
+            assertThrows(IOException.class, () -> m.stage("base"), damaged);
+        }
+        m.swap(null, world, 0, 0, 0);
+        Files.writeString(dir.resolve("qb_multi/regions/_replaced/poi/r.0.0.mca"), "olD poi");
+        assertThrows(IOException.class, () -> m.stage("_replaced"));
     }
 
     @Test

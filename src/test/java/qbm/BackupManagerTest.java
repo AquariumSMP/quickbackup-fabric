@@ -187,4 +187,45 @@ class BackupManagerTest {
         }
         assertEquals("A", read("world/data.txt"));
     }
+
+    @Test
+    void theHashIsTheSameInBothFormatsAndDependsOnContentAndPath() throws IOException {
+        write("world/a/1.dat", "one".getBytes(StandardCharsets.UTF_8));
+        write("world/b/2.dat", "two".getBytes(StandardCharsets.UTF_8));
+        String plain = mgr(cfg("plain")).makeBackup("", "test").hash;
+        assertEquals(64, plain.length());
+        assertEquals(plain, mgr(cfg("zip")).makeBackup("", "test").hash);
+
+        Files.move(dir.resolve("world/b/2.dat"), dir.resolve("world/b/3.dat"));
+        assertNotEquals(plain, mgr(cfg("plain")).makeBackup("", "test").hash);
+    }
+
+    /** Same size, one byte changed: only the hash can tell. */
+    @Test
+    void damagedBackupIsNotRestored() throws IOException {
+        BackupManager m = mgr(cfg("plain"));
+        backup(m, "good");
+        Files.writeString(m.slotDir(1).resolve("world/data.txt"), "goOd");
+        IOException e = assertThrows(IOException.class, () -> m.stage(1));
+        assertTrue(e.getMessage().contains("hash"), e.getMessage());
+        assertEquals("good", read("world/data.txt"));
+        try (Stream<Path> left = Files.list(dir)) {
+            assertTrue(left.noneMatch(p -> p.getFileName().toString().startsWith("qb_restore_")));
+        }
+    }
+
+    @Test
+    void backupsWithoutHashAreStillRestored() throws IOException {
+        for (String format : new String[]{"plain", "zip"}) {
+            BackupManager m = mgr(cfg(format));
+            backup(m, format);
+            Path info = m.slotDir(1).resolve("info.json");
+            String json = Files.readString(info);
+            Files.writeString(info, json.replaceAll(",?\\s*\"hash\": \"[0-9a-f]+\"", ""));
+            assertNull(m.readInfo(1).hash);
+            Path staged = m.stage(1);
+            assertEquals(format, Files.readString(staged.resolve("world/data.txt")));
+            BackupManager.deleteRecursively(staged);
+        }
+    }
 }

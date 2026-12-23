@@ -9,6 +9,8 @@ public class SlotInfo {
     public String format = "plain";
     /** Size in bytes (0 = legacy/unknown, skips restore verification). */
     public long size = 0;
+    /** {@link TreeHash} of the files, checked before restoring. null = made before 1.2.0. */
+    public String hash = null;
     /** Who created it (player, "Server" or "Scheduler"). */
     public String creator = "";
 }

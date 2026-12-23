@@ -10,6 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public class QuickBackupMod implements ModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("Worldkeep");
@@ -30,10 +32,19 @@ public class QuickBackupMod implements ModInitializer {
         return regions;
     }
 
+    private static boolean emptyConfig = false;
+    private static final String EMPTY_CONFIG = "config/QuickBackupM.json was empty (a power cut?): using the DEFAULT settings. "
+            + "Scheduled backups and R2 upload are off; permissions, restore_mode and backup_path are the default ones. "
+            + "Set yours again and run /qb reload.";
+
+    private static Path configFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("QuickBackupM.json");
+    }
+
     /** (Re)loads config/QuickBackupM.json. */
     public static void reload() throws IOException {
         FabricLoader loader = FabricLoader.getInstance();
-        Config cfg = Config.load(loader.getConfigDir().resolve("QuickBackupM.json"));
+        Config cfg = Config.load(configFile());
         config = cfg;
         manager = new BackupManager(cfg, loader.getGameDir());
         regions = new RegionManager(loader.getGameDir().resolve(cfg.backup_path).normalize());
@@ -50,6 +61,12 @@ public class QuickBackupMod implements ModInitializer {
         // inplace restart so old readers never compete for the same bytes (see ConsoleInput).
         System.setIn(ConsoleInput.rotate());
         try {
+            // Only at boot: /qb reload refuses an empty file and keeps the current settings. A power cut may leave NULs.
+            if (Files.exists(configFile()) && Files.readString(configFile()).replace("\0", "").isBlank()) {
+                Files.delete(configFile());
+                emptyConfig = true;
+                LOGGER.warn(EMPTY_CONFIG);
+            }
             reload();
         } catch (IOException | RuntimeException e) {
             // Defaults would silently drop the schedule, backup_path (crash recovery needs it) and permissions.
@@ -88,6 +105,10 @@ public class QuickBackupMod implements ModInitializer {
             RegionCommand.register(dispatcher);
         });
         ServerLifecycleEvents.SERVER_STARTED.register(QbCommand::armSchedule);
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            if (emptyConfig) LOGGER.warn(EMPTY_CONFIG); // again: easy to miss among the boot messages
+            emptyConfig = false; // not after an inplace restart
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             QbCommand.awaitBackup(server);
             QbCommand.cancelSchedule();
