@@ -1,9 +1,9 @@
-# Worldkeep (Fabric 1.20.1)
+# Worldkeep (Fabric 1.19.4)
 
-Backups and region files for a Minecraft server: a **server-only** Fabric 1.20.1 mod with multi-slot backups (`/qb`),
+Backups and region files for a Minecraft server: a **server-only** Fabric 1.19.4 mod with multi-slot backups (`/qb`),
 scheduled backups, upload to Cloudflare R2 and save/restore of single regions (`/rfm`). It is a port of the MCDReforged
 plugins [QuickBackupM](https://github.com/TISUnion/QuickBackupM) and
-[RegionFileManager](https://github.com/judamar/RegionFileManager). GPL-3.0 licensed, like QuickBackupM. The Minecraft 1.19.4 version lives in the git branch `1.19.4`.
+[RegionFileManager](https://github.com/judamar/RegionFileManager). GPL-3.0 licensed, like QuickBackupM. This is the git branch `1.19.4`; the Minecraft 1.20.1 version lives in `main`.
 
 ## Build
 
@@ -13,7 +13,7 @@ Requires JDK 17.
 ./gradlew build
 ```
 
-The jar ends up in `build/libs/worldkeep-1.1.0.jar`. Drop it in `mods/` together with Fabric API.
+The jar ends up in `build/libs/worldkeep-1.1.0+1.19.4.jar`. Drop it in `mods/` together with Fabric API.
 
 **Upgrading from QuickBackup** (the name up to 1.0.2): delete the old `quickbackup-fabric-*.jar` from `mods/`; the game does
 not start with both. The commands, `config/QuickBackupM.json` and the backups in `qb_multi/` stay the same.
@@ -180,7 +180,7 @@ Differences:
 - `backup_format`: only `plain` or `zip` (`compress_level` 0-9 for zip). No `tar*`.
 - `minimum_permission_level` uses vanilla permission levels (0-4), not MCDR's. New keys `upload` (default 2) and `rfm` (default 3).
 - No `enable_copy_file_range` or `concurrent_copy_workers`.
-- `world_names`: on 1.20.1 the Nether and End live inside `world/`, so `["world"]` is enough
+- `world_names`: on 1.19.4 the Nether and End live inside `world/`, so `["world"]` is enough
   (adjust if your `level-name` differs).
 
 New keys:
@@ -220,4 +220,4 @@ limit applies.
 ## If Loom/Yarn does not compile
 
 The versions are in `gradle.properties`. If one no longer exists on the Fabric Maven, adjust them from
-https://fabricmc.net/develop/ picking 1.20.1.
+https://fabricmc.net/develop/ picking 1.19.4.

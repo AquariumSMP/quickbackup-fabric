@@ -84,9 +84,9 @@ final class RegionCommand {
                 "/rfm abort                      - cancel the countdown",
                 "x z: region coordinates (block / 512, rounded down). dim: -1 Nether, 0 Overworld, 1 End",
         };
-        src.sendFeedback(() -> QbCommand.prefix().append(Text.literal("Region files").formatted(Formatting.AQUA)), false);
+        src.sendFeedback(QbCommand.prefix().append(Text.literal("Region files").formatted(Formatting.AQUA)), false);
         for (String l : lines) {
-            src.sendFeedback(() -> Text.literal(l).formatted(Formatting.GRAY), false);
+            src.sendFeedback(Text.literal(l).formatted(Formatting.GRAY), false);
         }
         return 1;
     }
@@ -145,13 +145,13 @@ final class RegionCommand {
 
     private static int list(ServerCommandSource src) {
         Map<String, RegionInfo> saved = QuickBackupMod.regions().list();
-        src.sendFeedback(() -> QbCommand.prefix().append(Text.literal(saved.isEmpty() ? "No saved regions." : "Saved regions:")
+        src.sendFeedback(QbCommand.prefix().append(Text.literal(saved.isEmpty() ? "No saved regions." : "Saved regions:")
                 .formatted(Formatting.AQUA)), false);
         saved.forEach((name, i) -> {
             Text row = Text.literal("  " + name + " | " + describe(i.x, i.z, i.dim) + " | " + QbCommand.formatTime(i.time)
                     + " | " + QbCommand.formatSize(i.size)).setStyle(Style.EMPTY.withColor(Formatting.WHITE)
                     .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/rfm restore " + name)));
-            src.sendFeedback(() -> row, false);
+            src.sendFeedback(row, false);
         });
         return 1;
     }
@@ -166,7 +166,7 @@ final class RegionCommand {
             src.sendError(Text.literal("Could not delete: " + e.getMessage()));
             return 0;
         }
-        src.sendFeedback(() -> QbCommand.ok("Saved region " + name + " deleted."), true);
+        src.sendFeedback(QbCommand.ok("Saved region " + name + " deleted."), true);
         return 1;
     }
 }

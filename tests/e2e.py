@@ -183,7 +183,7 @@ def launch_command():
 
 
 def join(env, name):
-    """Logs an offline 1.20.1 player in and discards what the server sends. It never answers keep-alives: kicked after 30 s."""
+    """Logs an offline 1.19.4 player in and discards what the server sends. It never answers keep-alives: kicked after 30 s."""
     def string(t):
         return bytes([len(t)]) + t.encode()
 
@@ -198,7 +198,7 @@ def join(env, name):
 
     sk = socket.create_connection(("127.0.0.1", env.port), 10)
     sk.settimeout(None)
-    handshake = b"\x00" + b"\xfb\x05" + string("127.0.0.1") + env.port.to_bytes(2, "big") + b"\x02"  # protocol 763, login
+    handshake = b"\x00" + b"\xfa\x05" + string("127.0.0.1") + env.port.to_bytes(2, "big") + b"\x02"  # protocol 762, login
     sk.sendall(packet(handshake) + packet(b"\x00" + string(name) + b"\x00"))
 
     def drain():
