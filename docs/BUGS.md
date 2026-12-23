@@ -188,3 +188,24 @@ applying defaults, but its "worlds are loaded" flag is never cleared, so the sec
 
 **Regression test.** None with carpet-fixes itself (tested by hand); `python3 tests/e2e.py inplace` checks that a player
 can join again after a restore.
+
+## With Carpet bots, the server can crash right after an inplace restore
+
+- Severity: medium
+- Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`)
+- Status: fixed, not released yet.
+
+**Impact.** About 1 in 20 inplace restores crashed in the first tick (`"lastSpawner" is null` in Carpet's
+`SpawnReporter`) if a fake player was back before that tick (EssentialAddons' `reloadFakePlayers`) and was subscribed to
+the `mobcaps` logger (`defaultLoggers`). The restored world was already in place, so starting the server again was enough.
+Carpet TIS Addition for 1.20.1 has its own fix for the Carpet side.
+
+**Cause.** The tick counter kept its old value. Carpet updates that display every 20 ticks, and before the first tick
+ends there is no mob-spawning data yet. In a new server the first tick is number 1, so it never happens.
+
+**Workaround.** `restore_mode: "restart"`.
+
+**Fix.** The tick counter starts at 0 again.
+
+**Regression test.** None automated (the e2e server has no Carpet). Tested by setting the counter to 19 with `jdb`
+before the restart: it always crashed before the fix, and does not after it.
