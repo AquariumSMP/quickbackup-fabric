@@ -155,7 +155,7 @@ connection stays open: the first tick ticked that player in the old, closed worl
 
 - Severity: high
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "restart"`, with C2ME or another mod that exits the JVM)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** The server stopped but came back with the old world, without any error in the log. `/rfm restore` and
 `/rfm remove` were affected too. If the process died between the two renames, the next boot rolled the restore back.
@@ -174,7 +174,7 @@ thread remains only for a final save that crashes, because then `SERVER_STOPPED`
 
 - Severity: high for servers with `online-mode=false` (for example behind a proxy); no effect with `online-mode=true`
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`, with carpet-fixes)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** After the restore the server asked every client to authenticate: players without a session could not join.
 
@@ -193,7 +193,7 @@ can join again after a restore.
 
 - Severity: medium
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"`)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** About 1 in 20 inplace restores crashed in the first tick (`"lastSpawner" is null` in Carpet's
 `SpawnReporter`) if a fake player was back before that tick (EssentialAddons' `reloadFakePlayers`) and was subscribed to
@@ -214,7 +214,7 @@ before the restart: it always crashed before the fix, and does not after it.
 
 - Severity: high
 - Affected versions: 1.0.0 to 1.1.0 (`restore_mode: "inplace"` with `enable-rcon=true` or `enable-query=true`)
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** After an inplace restore, `/stop` saved the world but the process stayed alive, so a restart script or panel
 waited forever. The world was not affected.
@@ -232,7 +232,7 @@ their ports, the new ones could not start, and nothing stopped the old (non-daem
 
 - Severity: high if `auto_upload` is on
 - Affected versions: 1.0.0 to 1.1.0
-- Status: fixed, not released yet.
+- Status: fixed in 1.1.1.
 
 **Impact.** If the connection died during an upload, it could wait forever. Until a restart, backups (also scheduled
 ones), restores and `/rfm` were refused with "Another operation is in progress".
